@@ -1,4 +1,4 @@
-# PageBridge 0.3.0（技术验证版）
+# PageBridge 0.3.1（技术验证版修正版）
 
 这版不是完整转发器，而是把新路线拆成两个独立实验，避免把输入和输出问题混在一起。
 
@@ -35,7 +35,7 @@
 1. 将本项目全部文件上传到 GitHub 仓库根目录。
 2. 项目已包含 `.github/workflows/build-apk.yml`。如果网页上传方式漏掉隐藏目录 `.github`，按 `GITHUB_ACTIONS_WORKFLOW.txt` 的说明，在 GitHub 中手动创建该文件。
 3. 打开仓库 Actions，运行 `Build PageBridge 0.3 APK`。工作流会安装 Android SDK Platform 35 和 Build Tools 35.0.0。
-4. 成功后下载 Artifacts 中的 `PageBridge-0.3.0-debug`，解压得到 `app-debug.apk`，安装到魅族 21。
+4. 成功后下载 Artifacts 中的 `PageBridge-0.3.1-debug`，解压得到 `app-debug.apk`，安装到魅族 21。
 
 ## 实机测试顺序
 
@@ -64,3 +64,8 @@
 - 最后在 APP 内点击“复制全部诊断日志”，把日志粘贴回来。
 
 如果 GitHub 构建失败，请先把 Actions 中最早出现的红色错误行以及前后约 20 行贴回来，不需要自行修改代码。
+
+
+## 0.3.1 修正记录
+
+修复 BLE GATT Server 客户端断开后的延迟重启广播回调：在匿名 `BluetoothGattServerCallback` 内，明确使用 `BleHidServer.this::startAdvertising` 引用外层 `BleHidServer` 实例的方法，避免误将方法引用解析到回调对象本身。除此之外，本修正版不改变 0.3.0 的两项测试路线。

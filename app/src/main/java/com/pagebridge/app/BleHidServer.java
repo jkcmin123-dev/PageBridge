@@ -300,7 +300,7 @@ final class BleHidServer {
                 reportSubscribers.remove(id);
                 bootSubscribers.remove(id);
                 log("BLE HID 主机已断开，status=" + status + "；尝试重新开放广播供再次配对");
-                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this::startAdvertising, 500);
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(BleHidServer.this::startAdvertising, 500);
             } else {
                 log("GATT 连接状态变化：state=" + newState + " status=" + status);
             }

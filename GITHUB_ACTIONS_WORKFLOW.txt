@@ -4,7 +4,7 @@
 2. 文件名输入：.github/workflows/build-apk.yml
 3. 将本文件下方的 YAML 全部复制进去并提交。
 4. 打开 Actions，运行 Build PageBridge 0.3 APK。
-5. 构建结束后，在该次运行页面的 Artifacts 区域下载 PageBridge-0.3.0-debug。
+5. 构建结束后，在该次运行页面的 Artifacts 区域下载 PageBridge-0.3.1-debug。
 
 -------------------- 从下一行开始复制 YAML --------------------
 
@@ -43,6 +43,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PageBridge-0.3.0-debug
+          name: PageBridge-0.3.1-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

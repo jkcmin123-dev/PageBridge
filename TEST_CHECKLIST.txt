@@ -1,4 +1,4 @@
-PageBridge 0.3.0 测试记录
+PageBridge 0.3.1 测试记录
 
 A. 输入端（YYYKQ -> Android AccessibilityService）
 [ ] YYYKQ 在 Android 系统蓝牙设置中显示已连接
