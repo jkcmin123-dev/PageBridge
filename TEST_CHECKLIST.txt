@@ -1,0 +1,22 @@
+PageBridge 0.3.0 测试记录
+
+A. 输入端（YYYKQ -> Android AccessibilityService）
+[ ] YYYKQ 在 Android 系统蓝牙设置中显示已连接
+[ ] PageBridge 无障碍服务已启用
+[ ] 按 YYYKQ 后日志出现 KEY EVENT
+[ ] device= 字段显示 YYYKQ（或对应的遥控器设备名）
+[ ] 方向键/翻页键/音量键分别记录：____________________________
+
+B. 输出端（Android BLE HOGP GATT Server -> iReader）
+[ ] APP 日志显示 BLE HID 广播已启动
+[ ] iReader 搜索到 PageBridge 0.3
+[ ] iReader 成功连接
+[ ] 日志显示已读取 HID 特征
+[ ] 日志显示 Report 或 Boot Keyboard Input 通知订阅开启
+[ ] 点击 PageDown 后 iReader 翻到下一页
+
+异常情况/补充说明：
+
+
+
+请复制 APP 内的完整诊断日志一起发回。
