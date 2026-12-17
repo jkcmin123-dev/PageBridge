@@ -48,9 +48,6 @@ final class BleHidServer {
     private static final UUID PNP_ID = uuid16(0x2A50);
     private static final UUID BATTERY_SERVICE = uuid16(0x180F);
     private static final UUID BATTERY_LEVEL = uuid16(0x2A19);
-    private static final UUID SCAN_PARAMETERS = uuid16(0x1813);
-    private static final UUID SCAN_INTERVAL_WINDOW = uuid16(0x2A4F);
-    private static final UUID SCAN_REFRESH = uuid16(0x2A31);
 
     private static final byte[] HID_INFO_VALUE = new byte[]{0x11, 0x01, 0x00, 0x02};
     private static final byte[] PNP_ID_VALUE = new byte[]{0x01, (byte) 0xFF, (byte) 0xFF, 0x01, 0x00, 0x01, 0x00};
@@ -78,6 +75,17 @@ final class BleHidServer {
             0x19, 0x00,       //   Usage Minimum (0)
             0x29, 0x65,       //   Usage Maximum (101)
             (byte) 0x81, 0x00,//   Input (Data, Array, Absolute) - six keys
+            0x05, 0x08,       //   Usage Page (LEDs)
+            0x19, 0x01,       //   Usage Minimum (Num Lock)
+            0x29, 0x05,       //   Usage Maximum (Kana)
+            0x15, 0x00,       //   Logical Minimum (0)
+            0x25, 0x01,       //   Logical Maximum (1)
+            0x75, 0x01,       //   Report Size (1)
+            (byte) 0x95, 0x05,//   Report Count (5)
+            (byte) 0x91, 0x02,//   Output (Data, Variable, Absolute) - LED states
+            (byte) 0x95, 0x01,//   Report Count (1)
+            0x75, 0x03,       //   Report Size (3)
+            (byte) 0x91, 0x01,//   Output (Constant) - padding
             (byte) 0xC0        // End Collection
     };
 
@@ -93,6 +101,7 @@ final class BleHidServer {
     private volatile int protocolMode = 1; // Report Protocol by default; host may switch to Boot Protocol.
 
     private BluetoothGattCharacteristic reportCharacteristic;
+    private BluetoothGattCharacteristic reportOutputCharacteristic;
     private BluetoothGattCharacteristic bootInputCharacteristic;
     private BluetoothGattCharacteristic bootOutputCharacteristic;
     private BluetoothGattCharacteristic protocolModeCharacteristic;
@@ -243,7 +252,7 @@ final class BleHidServer {
             registerBondStateReceiver();
             oldAdapterName = adapter.getName();
             try {
-                nameChanged = adapter.setName("PageBridge 0.3.3");
+                nameChanged = adapter.setName("PageBridge 0.3.4");
                 if (!nameChanged) log("系统未接受蓝牙名称修改，将继续使用原名称进行广播");
             } catch (SecurityException e) {
                 nameChanged = false;
@@ -280,7 +289,6 @@ final class BleHidServer {
     private BluetoothGattService hidService;
     private BluetoothGattService disService;
     private BluetoothGattService batteryGattService;
-    private BluetoothGattService scanParametersService;
 
     private void buildServices() {
         hidService = new BluetoothGattService(HID_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
@@ -295,7 +303,7 @@ final class BleHidServer {
                 BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
                 BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED, new byte[]{0x00});
         protocolModeCharacteristic = characteristic(PROTOCOL_MODE,
-                BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE
+                BluetoothGattCharacteristic.PROPERTY_READ
                         | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
                 BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
                         | BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
@@ -309,6 +317,21 @@ final class BleHidServer {
                 BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED);
         reportRef.setValue(new byte[]{0x01, 0x01}); // Report ID 1, Input Report
         reportCharacteristic.addDescriptor(reportRef);
+
+        // Standard keyboard LED Output Report: same Report ID, Output Report type.
+        // HIDS permits multiple Report characteristics with the same UUID; Report Reference
+        // distinguishes the Input (01 01) and Output (01 02) instances.
+        reportOutputCharacteristic = characteristic(REPORT,
+                BluetoothGattCharacteristic.PROPERTY_READ
+                        | BluetoothGattCharacteristic.PROPERTY_WRITE
+                        | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
+                        | BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
+                new byte[]{0x00});
+        BluetoothGattDescriptor outputReportRef = new BluetoothGattDescriptor(REPORT_REFERENCE,
+                BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED);
+        outputReportRef.setValue(new byte[]{0x01, 0x02}); // Report ID 1, Output Report
+        reportOutputCharacteristic.addDescriptor(outputReportRef);
 
         bootInputCharacteristic = characteristic(BOOT_KEYBOARD_INPUT,
                 BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
@@ -330,8 +353,12 @@ final class BleHidServer {
         hidService.addCharacteristic(controlPoint);
         hidService.addCharacteristic(protocolModeCharacteristic);
         hidService.addCharacteristic(reportCharacteristic);
+        hidService.addCharacteristic(reportOutputCharacteristic);
         hidService.addCharacteristic(bootInputCharacteristic);
         hidService.addCharacteristic(bootOutputCharacteristic);
+        log("HID Report 配置：Input(2A4D) READ|NOTIFY + CCCD + ReportRef(01 01)；"
+                + "Output(2A4D) READ|WRITE|WRITE_NO_RESPONSE + ReportRef(01 02)；"
+                + "Protocol Mode(2A4E) READ|WRITE_NO_RESPONSE");
 
         disService = new BluetoothGattService(DEVICE_INFORMATION,
                 BluetoothGattService.SERVICE_TYPE_PRIMARY);
@@ -343,19 +370,7 @@ final class BleHidServer {
         batteryGattService.addCharacteristic(characteristic(BATTERY_LEVEL, BluetoothGattCharacteristic.PROPERTY_READ,
                 BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED, new byte[]{100}));
 
-        // Include the Scan Parameters service required by the HOGP profile dependencies.
-        scanParametersService = new BluetoothGattService(SCAN_PARAMETERS,
-                BluetoothGattService.SERVICE_TYPE_PRIMARY);
-        scanParametersService.addCharacteristic(characteristic(SCAN_INTERVAL_WINDOW,
-                BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE,
-                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
-                        | BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
-                new byte[]{0x10, 0x00, 0x10, 0x00}));
-        BluetoothGattCharacteristic scanRefresh = characteristic(SCAN_REFRESH,
-                BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED, new byte[]{0x00});
-        addCccd(scanRefresh);
-        scanParametersService.addCharacteristic(scanRefresh);
+        // Scan Parameters Service is optional in HOGP; omitted in this minimal keyboard test.
     }
 
     private void addNextService(BluetoothGattService service) {
@@ -397,8 +412,6 @@ final class BleHidServer {
             } else if (DEVICE_INFORMATION.equals(service.getUuid())) {
                 addNextService(batteryGattService);
             } else if (BATTERY_SERVICE.equals(service.getUuid())) {
-                addNextService(scanParametersService);
-            } else if (SCAN_PARAMETERS.equals(service.getUuid())) {
                 startAdvertising();
             }
         }
@@ -439,7 +452,9 @@ final class BleHidServer {
             }
             byte[] part = Arrays.copyOfRange(value, offset, value.length);
             gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, part);
-            log("主机读取特征：" + shortUuid(characteristic.getUuid()) + "，offset=" + offset);
+            log("主机读取特征：" + shortUuid(characteristic.getUuid()) + "，offset=" + offset
+                    + "，响应长度=" + part.length
+                    + (REPORT_MAP.equals(characteristic.getUuid()) ? "，Report Map=" + bytesToHex(part) : ""));
         }
 
         @Override
@@ -451,7 +466,15 @@ final class BleHidServer {
                     + "，value=" + bytesToHex(value) + "，offset=" + offset
                     + "，prepared=" + preparedWrite);
             int status = BluetoothGatt.GATT_SUCCESS;
-            if (PROTOCOL_MODE.equals(characteristic.getUuid())) {
+            if (REPORT.equals(characteristic.getUuid()) && characteristic == reportOutputCharacteristic) {
+                if (value == null || value.length != 1) {
+                    status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
+                    log("Report Output(2A4D) 长度无效；预期 1 字节 LED 位图");
+                } else {
+                    characteristic.setValue(value);
+                    log("主机写入 Report Output(2A4D) LED 状态=0x" + bytesToHex(value));
+                }
+            } else if (PROTOCOL_MODE.equals(characteristic.getUuid())) {
                 if (value != null && value.length > 0 && (value[0] == 0x00 || value[0] == 0x01)) {
                     protocolMode = value[0] & 0xFF;
                     protocolModeCharacteristic.setValue(new byte[]{(byte) protocolMode});
@@ -471,9 +494,6 @@ final class BleHidServer {
                     log("主机写入 Boot Keyboard Output Report（键盘 LED 状态）=0x"
                             + bytesToHex(value));
                 }
-            } else if (SCAN_INTERVAL_WINDOW.equals(characteristic.getUuid())) {
-                characteristic.setValue(value);
-                log("主机写入 Scan Interval Window");
             }
             if (responseNeeded) {
                 gattServer.sendResponse(device, requestId, status, offset, null);
@@ -488,11 +508,15 @@ final class BleHidServer {
         @Override
         public void onDescriptorReadRequest(BluetoothDevice device, int requestId, int offset,
                                             BluetoothGattDescriptor descriptor) {
-            log("收到描述符读取请求：" + shortUuid(descriptor.getUuid()) + "，offset=" + offset);
-            byte[] value;
-            String id = safeAddress(device);
             UUID parentUuid = descriptor.getCharacteristic() != null
                     ? descriptor.getCharacteristic().getUuid() : null;
+            int parentInstance = descriptor.getCharacteristic() != null
+                    ? descriptor.getCharacteristic().getInstanceId() : -1;
+            log("收到描述符读取请求：" + shortUuid(descriptor.getUuid())
+                    + "，parent=" + (parentUuid != null ? shortUuid(parentUuid) : "unknown")
+                    + "，instance=" + parentInstance + "，offset=" + offset);
+            byte[] value;
+            String id = safeAddress(device);
             if (CCCD.equals(descriptor.getUuid()) && REPORT.equals(parentUuid)) {
                 value = reportSubscribers.contains(id)
                         ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
