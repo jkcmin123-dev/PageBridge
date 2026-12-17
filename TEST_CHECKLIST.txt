@@ -1,13 +1,12 @@
-PageBridge 0.3.5 测试清单
+PageBridge 0.4.0 测试清单
 
-[ ] GitHub Actions 编译成功
-[ ] 卸载旧 APK / 安装 0.3.5
-[ ] 删除 Windows 里旧 PageBridge 0.3.x 配对
-[ ] Windows 重新配对 PageBridge 0.3.5
-[ ] Windows 日志读取 Report Map 2A4B
-[ ] Report Reference 2908 响应 value=01 01
-[ ] CCCD 2902 被写入 value=01 00
-[ ] 日志显示通知订阅=开启
-[ ] PageDown 测试键能让 Windows 翻页/滚动
-[ ] 回到 iReader，删除旧配对后测试 0.3.5
-[ ] 复制完整诊断日志
+1. YYYKQ 已连接，且无障碍日志出现 KEY EVENT。
+2. 点击启动经典 HID，系统允许可发现 300 秒。
+3. 日志出现 HID_DEVICE Profile Proxy 已连接。
+4. 日志出现 onAppStatusChanged registered=true。
+5. iReader 搜索手机系统蓝牙名称并配对。
+6. 日志出现 HID 主机连接成功，设备名为 iReader。
+7. 点击 PageDown，sendReport 返回 true。
+8. iReader 实际翻页。
+9. 注册 HID 和连接 iReader 后，再按 YYYKQ，确认 KEY EVENT 是否仍出现。
+10. 完成后复制完整诊断日志。

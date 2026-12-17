@@ -1,60 +1,86 @@
-# PageBridge 0.3.5（Report-only 最小 HID 兼容性探针）
+# PageBridge 0.4.0：原生经典蓝牙 HID 键盘验证版
 
-## 这版要回答的问题
+## 这版改变了什么
 
-0.3.4 的 Windows 日志显示：Windows 已经连接手机，并读取了 HID Report Map、Report Reference 和输入报告特征，但没有向输入报告的 CCCD 写入 `01 00`，因此没有真正订阅键盘报告。
+0.4.0 不再创建 BLE GATT HID Server。输出端改用 Android 9（API 28）开始提供的公开 `BluetoothHidDevice` API，由 Android 系统蓝牙协议栈注册经典蓝牙 HID Device / SDP 服务，并通过 `sendReport()` 发送键盘报告。
 
-0.3.5 不再同时暴露 Report Protocol、Boot Protocol、Protocol Mode、键盘 LED 输出报告等多种路径，而是缩减为一个最小 Report-Protocol 键盘：
+输入端继续沿用已经通过实机验证的 Android AccessibilityService 按键捕获方案。本版仍然只是独立验证，不做自动按键转发/映射。
 
-- HID Service `1812`
-- HID Information `2A4A`
-- Report Map `2A4B`
-- HID Control Point `2A4C`
-- 唯一的 Report Input `2A4D`（READ + NOTIFY）
-- CCCD `2902`
-- Report Reference `2908 = 01 01`（Report ID 1 / Input）
-- Device Information Service `180A`，含 PnP ID
-- Battery Service `180F`，含 Battery Level
+键盘报告是纯键盘集合，不含鼠标、指针、触摸板或摇杆集合。它采用标准 8 字节键盘输入报告：修饰键、保留字节、六个普通按键槽。没有 Report ID，因此发送时使用 reportId=0。PageDown 的 USB HID 键值为 0x4E。
 
-本版刻意不提供 Boot Keyboard Input/Output（`2A22`/`2A32`）、Protocol Mode（`2A4E`）和 LED Output Report。目的是减少主机选择协议路径时的歧义，并避免同一个 `2A4D` UUID 出现两个实例。
+## 一个必须提前知道的 Android 系统限制
 
-## 测试步骤
+Android 官方 `BluetoothHidDevice.registerApp()` 文档说明：
 
-### 先用 Windows 11 做对照
+- 注册 HID Device 应用时，系统 HID Host 服务会被禁用，直到应用注销。
+- 应用不在前台时，注册可能被系统自动注销。
 
-1. 在 Windows「设置 → 蓝牙和设备」中删除以前配对的 PageBridge 0.3.x 设备，避免沿用旧的服务缓存。
-2. 在手机 PageBridge 0.3.5 中启动 BLE HID 键盘。
-3. 在 Windows 添加蓝牙设备，搜索并配对 `PageBridge 0.3.5`。
-4. 配对完成后保持页面停留约 15 秒，再回到 PageBridge 点“发送测试键：PageDown”。
-5. 复制完整日志。
+因此，0.4.0 要验证两个问题：
 
-### 再测 iReader
+1. iReader 是否能把手机识别并连接为经典蓝牙 HID 键盘。
+2. 注册 HID Device 后，手机是否仍然能够通过无障碍服务捕获 YYYKQ 的 BLE HID 按键。
 
-Windows 测完后，在 Windows 删除 PageBridge 配对。随后在 iReader 中删除旧的 PageBridge 配对记录，重新搜索并尝试连接 0.3.5。观察是否出现唯一 Report Input 的 CCCD 写入。
+第二点不能凭文档直接断言一定失败或一定成功，必须在魅族 21 / Flyme 上实测。如果注册后 YYYKQ 按键不再进入日志，请记录；这表示原生 HID 双角色路线可能受系统服务冲突限制。
 
-## 成功标准
+请在测试时保持 PageBridge 0.4.0 位于手机前台，不要从最近任务中划掉，也不要切换到手机上的其他应用。与手机配对的操作应在 iReader 或 Windows 电脑上完成。
 
-必须出现类似日志：
+## 编译
 
-```text
-收到描述符写入请求：descriptor=2902，parent=2A4D，...，value=01 00
-主机对唯一 Report Input(2A4D) 的通知订阅=开启
-描述符写入响应 status=0
-```
+1. 解压源码 ZIP。
+2. 将 `PageBridge-0.4.0` 文件夹内的全部内容上传到原 GitHub 仓库根目录，覆盖旧项目。
+3. 确认 `.github/workflows/build-apk.yml` 已上传；隐藏目录被网页上传遗漏时，按照 `GITHUB_ACTIONS_WORKFLOW.txt` 手动创建。
+4. GitHub → Actions → `Build PageBridge 0.4 APK`。
+5. 下载 Artifact `PageBridge-0.4.0-debug`，解压得到 APK。
 
-随后点击 PageDown，预期出现发送成功日志，Windows 文本窗口或 iReader 应执行翻页。
+如果安装时遇到签名冲突，先卸载手机上的旧 PageBridge，再安装本版。卸载后需要重新启用无障碍服务。
 
-如果仍然没有 CCCD 写入，重点看：
+## 实机测试步骤
 
-- 是否有 `收到特征读取请求：2A4B`（Report Map）
-- 是否有 `描述符读取响应：2908 ... value=01 01`（Report Reference）
-- 是否有 `描述符读取响应：2902 ... value=00 00`（CCCD 初始值）
-- Windows 是否保持连接，还是读完后立即断开
+### A. 先确认 YYYKQ 输入仍然工作
 
-## 重要说明
+1. 安装并打开 PageBridge 0.4.0。
+2. 在系统蓝牙设置中确认 YYYKQ 已连接。
+3. 启用 PageBridge 无障碍按键捕获服务。
+4. 返回 APP，按 YYYKQ 任意按键；日志应出现 `KEY EVENT`，设备名应为 `YYYKQ Keyboard`。
 
-- 0.3.5 不含按键转发或映射；只验证两端输入/输出接口。
-- 本版以 Windows 11 对照测试为主，Windows 通过后再回到 iReader。
-- Android `AdvertiseData.Builder` 的公开 API 不提供直接设置 Appearance AD 字段的方法；本版仍通过广播 HID Service UUID `1812` 和设备名称进行发现。HOGP 规范建议设备广播 Appearance，但它不是本次日志中 CCCD 未订阅的直接证据。
-- PnP ID 中的 VID 仍是原型占位值，不能用于正式产品身份识别。
-- 当前交付环境没有 Android SDK，未能在这里实际生成 APK。请通过 GitHub Actions 编译；若编译报错，请把完整报错贴回。
+这一步成功后，再继续输出端测试。
+
+### B. 启动经典蓝牙 HID 键盘
+
+1. 点击“启动经典蓝牙 HID 键盘（请求可被发现 5 分钟）”。
+2. 按系统弹窗中的允许。
+3. 等待日志出现“系统回调：HID 键盘应用注册成功”。注意 `registerApp()` 返回 true 只表示请求已提交，不代表注册完成；以 `onAppStatusChanged(registered=true)` 日志为准。
+4. 记下日志中的“本机蓝牙名称”。远端扫描列表显示的通常是手机的系统蓝牙名称；SDP 服务名是 `PageBridge Keyboard`，二者可能不同。
+5. 保持 PageBridge 在手机前台，在 iReader 的蓝牙设置中搜索手机，配对并连接。
+6. 如果 iReader 已显示配对但没有自动连接，回到 PageBridge（仍须保持在前台）点击“尝试连接已配对的 iReader”。
+7. 等待日志出现“`HID 主机连接成功`”。
+8. 点击“发送测试键：PageDown”。如果 `sendReport()` 返回 true，观察 iReader 是否实际翻页。
+
+### C. 测试双角色冲突
+
+HID Device 注册成功并连接 iReader 后，马上再按几次 YYYKQ：
+
+- 如果日志仍然出现 `KEY EVENT` 且设备名为 YYYKQ，说明本机在这次测试中保留了输入捕获能力。
+- 如果不再出现按键事件，或 YYYKQ 连接断开，请记录日志。这可能是注册 HID Device 时系统 HID Host 服务被禁用造成的角色冲突。
+
+### D. Windows 11 可作为备选主机
+
+如果 iReader 没有连接成功，可以用 Windows 11 → 设置 → 蓝牙和设备 → 添加设备 → 蓝牙，搜索手机的系统蓝牙名称并配对。配对后保持 PageBridge 在前台；如仍未自动连接，先看日志中的已配对设备列表是否包含 iReader（Windows 测试时不使用“连接 iReader”按钮）。本版没有实现自动连接 Windows 的按钮。
+
+## 请回传什么
+
+复制并发送 APP 的全部诊断日志。最重要的是：
+
+- `HID_DEVICE Profile Proxy 已连接` 是否出现。
+- `registerApp()` 是否被系统接受。
+- `onAppStatusChanged` 是否回调 `registered=true`。
+- 本机蓝牙名称是什么。
+- 是否出现 `HID 主机连接成功`，主机名称是什么。
+- `发送 PageDown 按下报告` 是否为 true，之后是否实际翻页。
+- 注册 HID 后，YYYKQ 是否仍然有 `KEY EVENT`。
+
+## 技术边界
+
+本项目的源码来自可访问的 PageBridge 0.3.5 工作区：保留了已测试成功的 `KeyCaptureService` / `LogStore`，重新编写经典 HID 输出端。当前工作区没有此前 0.1 原始源码，因此不能声称这是对 0.1 原文件的直接恢复。
+
+当前环境未安装 Android SDK，未在这里完成真实 APK 编译或实机验证。请以 GitHub Actions 的构建结果和你的手机测试为准。
