@@ -1,71 +1,69 @@
-# PageBridge 0.3.1（技术验证版修正版）
+# PageBridge 0.3.2（BLE 配对诊断版）
 
-这版不是完整转发器，而是把新路线拆成两个独立实验，避免把输入和输出问题混在一起。
+本版是在 0.3.1 基础上的诊断更新，仍然是两项独立技术验证，不包含完整按键转发或映射。
 
-## 两项要验证的能力
+## 这版重点改了什么
 
-### A. 输入端：Android 系统连接 YYYKQ，PageBridge 通过无障碍服务观察 KeyEvent
+0.3.1 的日志显示：iReader 与手机的 GATT 连接成功，HID 服务也注册成功，但没有任何 HID 特征读取或 CCCD 订阅回调。0.3.1 为 HID 特征和 CCCD 设置了加密访问权限，却没有主动请求蓝牙绑定，也没有记录绑定状态。
 
-- APP 不再直接连接 YYYKQ 的 HID GATT 特征，也不再尝试写它的 CCCD。
-- YYYKQ 应由 Android/Flyme 系统蓝牙栈作为 HID 键盘连接。
-- PageBridge 的 `KeyCaptureService` 声明 `canRequestFilterKeyEvents`，并申请 `FLAG_REQUEST_FILTER_KEY_EVENTS`。
-- 每个收到的按键事件会记下 DOWN/UP、KeyCode、设备名、DeviceId、RepeatCount 和 Source。
-- 事件返回 `false`，即只观察、不拦截，原按键仍交给系统。
+HOGP 要求 HID 设备处于可绑定状态，HID 特征使用加密链路，HID Host 执行绑定流程。因此，0.3.2 在 iReader 连接后会：
 
-### B. 输出端：PageBridge 创建 BLE HOGP Keyboard GATT Server
+- 记录 iReader 当前 `BOND_NONE / BOND_BONDING / BOND_BONDED` 状态。
+- 若当前未绑定，调用 Android `BluetoothDevice.createBond()` 请求启动系统配对流程。
+- 监听并记录配对状态变化。
+- 更详细记录 GATT 特征读取、特征写入、描述符读取和 CCCD 写入请求。
 
-- 手机作为 BLE Peripheral + GATT Server 广播 HID Service（UUID 0x1812）并在扫描响应中带设备名。Android 公开的 `AdvertiseData.Builder` 没有提供设置 Appearance AD 字段的方法，因此本测试版不发送 Keyboard Appearance；HID Service UUID 仍会广播。
-- 实现 HID Information、Report Map、Protocol Mode、Report、Boot Keyboard Input Report，并附带 HID Report Reference 和 CCCD。
-- 同时提供 Device Information（PnP ID）、Battery Service 和 Scan Parameters Service。
-- HID 特征和 CCCD 使用加密权限；这是 HOGP 的安全要求，是否能由 iReader 顺利配对仍需实机确认。
-- iReader 成功连接并订阅键盘报告后，APP 可以发送一次 PageDown（按下后自动释放）。
+这不是已经确认的根因，而是针对现有日志最值得先验证的环节。若 iReader 不接受配对、配对未完成，或配对后仍完全不发起 GATT 读取/订阅，就要继续检查 iReader 的 BLE HID Host 兼容性和服务发现行为。
 
-## 重要限制
+## 测试 A：YYYKQ 输入捕获
 
-1. 本版**没有**把 YYYKQ 的输入按键自动转发给 iReader，也没有映射表。它只验证两条链路是否分别可行。
-2. Android 设备必须支持 BLE 外设广播和本地 GATT Server。`BluetoothLeAdvertiser` 不可用或启动失败，就说明这台手机/系统的 BLE 外设能力可能受限。
-3. Android 的按键过滤权同一时间可能被另一个无障碍服务占用；Flyme 也可能限制部分系统按键。测试日志中的 device 名称应能帮助判断事件来自哪里。
-4. BLE 键盘服务由 MainActivity 持有。测试时不要从最近任务中划掉 PageBridge；启动广播后切换到 iReader 配对，完成测试后再回到 PageBridge。系统若回收进程，广播也会停止。
-5. 为避免误改手机蓝牙名称，APP 启动广播时会暂时将蓝牙名称改为 `PageBridge 0.3`，停止服务或正常退出 APP 时尝试恢复原名称；若系统强行回收进程，名称可能暂时保留，重新打开 APP 并点“停止”通常可恢复。
+1. 在手机系统蓝牙设置中连接 YYYKQ。
+2. 在 PageBridge 中开启无障碍按键捕获服务。
+3. 按 YYYKQ 实体按键。
+4. 查看是否出现 `KEY EVENT`，并确认 `device=YYYKQ Keyboard`。
 
-## 编译 APK（沿用 GitHub Actions）
+你此前提供的 0.3.0 日志已经证明这一项成功。0.3.2 不改变输入捕获机制。
 
-项目需要 Java 17、Gradle 8.11.1、Android Gradle Plugin 8.9.2、Android SDK Platform 35。
+## 测试 B：BLE HID 键盘输出
 
-1. 将本项目全部文件上传到 GitHub 仓库根目录。
-2. 项目已包含 `.github/workflows/build-apk.yml`。如果网页上传方式漏掉隐藏目录 `.github`，按 `GITHUB_ACTIONS_WORKFLOW.txt` 的说明，在 GitHub 中手动创建该文件。
-3. 打开仓库 Actions，运行 `Build PageBridge 0.3 APK`。工作流会安装 Android SDK Platform 35 和 Build Tools 35.0.0。
-4. 成功后下载 Artifacts 中的 `PageBridge-0.3.1-debug`，解压得到 `app-debug.apk`，安装到魅族 21。
+1. 启动 PageBridge BLE HID 键盘服务。
+2. 在 iReader 蓝牙设备列表中删除之前保存的 `PageBridge 0.3` 设备记录（若有），然后重新搜索并连接 `PageBridge 0.3.2`。这样可减少旧配对状态或旧 GATT 缓存的干扰。
+3. 注意手机或 iReader 是否出现配对/绑定确认提示；出现时选择允许/配对。
+4. 返回 PageBridge，等待日志。重点查看：
+   - `当前绑定状态=BOND_NONE` 或 `BOND_BONDED`
+   - `createBond() 请求结果=true/false`
+   - `配对状态变化... -> BOND_BONDED(已绑定)`
+   - `收到特征读取请求：2A4B`（Report Map）
+   - `收到描述符写入请求... parent=2A4D`（Report）或 `parent=2A22`（Boot Keyboard Input）
+   - `主机对 Report(2A4D) 的通知订阅=开启` 或 `主机对 Boot Keyboard Input(2A22) 的通知订阅=开启`
+5. 若已绑定但没有特征读取或 CCCD 写入，先在 iReader 中断开设备，再重新连接一次。
+6. 当日志明确显示报告订阅已开启后，点击“发送测试键：PageDown”，观察 iReader 是否翻页。
 
-## 实机测试顺序
+注意：只显示“连接成功”不等于 HOGP 已经可用。必须进一步完成安全绑定/加密、HID 特征发现和输入报告通知订阅。
 
-### 测试 A：按键捕获
+## 如何编译
 
-1. 在手机系统蓝牙设置中，确认 YYYKQ 已连接；必要时先断开再重新连接。
-2. 打开 PageBridge 0.3，点击“打开无障碍设置并启用 PageBridge 按键捕获”。
-3. 在系统无障碍列表中找到“PageBridge 按键捕获”并开启。系统会显示无障碍服务权限提示，这是 Android 正常的授权流程。
-4. 返回 PageBridge，按 YYYKQ 的实体按键。
-5. 查看“最近按键”和日志。重点看 `KEY EVENT` 行中的 `device=` 是否为 `YYYKQ`，以及 keyCode 是否随按键变化。
-6. 如果完全没有 KEY EVENT，也请复制日志发回；若只有部分键有事件，也请说明具体哪些键。
+项目使用 Java 17、Gradle 8.11.1、Android Gradle Plugin 8.9.2、Android SDK Platform 35。
 
-### 测试 B：BLE 键盘输出
+1. 解压本 ZIP。
+2. 将 `PageBridge-0.3.2` 文件夹内全部内容上传到 GitHub 仓库根目录，覆盖旧版本。
+3. 保留 `.github/workflows/build-apk.yml`。网页上传若漏掉隐藏目录 `.github`，按 `GITHUB_ACTIONS_WORKFLOW.txt` 重新创建工作流文件。
+4. 在 GitHub Actions 中运行 `Build PageBridge 0.3 APK`。
+5. 下载 Artifacts：`PageBridge-0.3.2-debug`，解压后安装 `app-debug.apk`。如果 Android 提示签名不一致，先卸载旧 PageBridge 再安装新 APK（卸载会清除 APP 内旧日志，但不会删除手机系统中的 YYYKQ 蓝牙配对）。
 
-1. 保持无障碍服务开启与否都可以；点击“启动 BLE HID 键盘”。
-2. 若系统询问“附近设备/蓝牙”权限，请授予。
-3. 日志出现“BLE HID 广播已启动”后，切换到 iReader 的蓝牙键盘/蓝牙设备配对界面，搜索并连接 `PageBridge 0.3`。
-4. 等待 PageBridge 日志出现“BLE HID 主机已连接”。随后应看到主机读取 HID 特征、开启 `Report(2A4D)` 或 `Boot Keyboard Input(2A22)` 通知订阅。
-5. 回到 PageBridge，点击“发送测试键：PageDown”。如果电纸书翻到下一页，输出链路通过。
-6. 如果 iReader 找不到设备、配对失败、连接后不订阅报告、或订阅成功但不翻页，请分别记下表现。
+## 反馈请提供
 
-## 反馈时请提供
+请在 APP 中点击“复制全部诊断日志”，完整粘贴回来。特别是从 `BLE HID 主机已连接` 开始到断开/停止之间的全部内容。不要只截取错误提示。
 
-- 测试 A：有没有 `KEY EVENT`？`device=` 显示什么？哪些按键有/没有捕获？
-- 测试 B：iReader 能否搜索到 `PageBridge 0.3`？能否连接？日志是否显示报告订阅开启？点击 PageDown 后是否翻页？
-- 最后在 APP 内点击“复制全部诊断日志”，把日志粘贴回来。
+如果 0.3.2 仍然无法订阅，日志将帮助区分：
 
-如果 GitHub 构建失败，请先把 Actions 中最早出现的红色错误行以及前后约 20 行贴回来，不需要自行修改代码。
+- 配对没有启动或没有完成；
+- 配对已完成，但 iReader 没有读取 HID 服务/特征；
+- iReader 已读取 HID 特征，但没有写入 Report/Boot Input 的 CCCD；
+- 已订阅，但报告发送或键值解释存在问题。
 
+## 版本记录
 
-## 0.3.1 修正记录
-
-修复 BLE GATT Server 客户端断开后的延迟重启广播回调：在匿名 `BluetoothGattServerCallback` 内，明确使用 `BleHidServer.this::startAdvertising` 引用外层 `BleHidServer` 实例的方法，避免误将方法引用解析到回调对象本身。除此之外，本修正版不改变 0.3.0 的两项测试路线。
+- 0.3.0：分开验证系统按键捕获与 BLE HOGP GATT Server 输出。
+- 0.3.1：修正 Java 外层类方法引用的编译错误。
+- 0.3.2：增加主动绑定请求、配对状态监听及更细的 GATT 读写/描述符日志；未改变两条测试链路的整体架构。

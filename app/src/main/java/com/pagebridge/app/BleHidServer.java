@@ -16,6 +16,9 @@ import android.bluetooth.le.AdvertiseData;
 import android.bluetooth.le.AdvertiseSettings;
 import android.bluetooth.le.BluetoothLeAdvertiser;
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.ParcelUuid;
@@ -97,10 +100,107 @@ final class BleHidServer {
     private final Map<String, BluetoothDevice> connectedDevices = new ConcurrentHashMap<>();
     private final Set<String> reportSubscribers = ConcurrentHashMap.newKeySet();
     private final Set<String> bootSubscribers = ConcurrentHashMap.newKeySet();
+    private final Set<String> bondTrackedDevices = ConcurrentHashMap.newKeySet();
+    private BroadcastReceiver bondStateReceiver;
+    private boolean bondReceiverRegistered;
 
     BleHidServer(Context context) {
         this.context = context.getApplicationContext();
         this.bluetoothManager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+    }
+
+    private void registerBondStateReceiver() {
+        if (bondReceiverRegistered) return;
+        bondStateReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context receiverContext, Intent intent) {
+                if (!BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(intent.getAction())) return;
+                BluetoothDevice device;
+                if (Build.VERSION.SDK_INT >= 33) {
+                    device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+                } else {
+                    //noinspection deprecation
+                    device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                }
+                if (device == null) return;
+                String id = safeAddress(device);
+                if (!bondTrackedDevices.contains(id)) return;
+                int previous = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE,
+                        BluetoothDevice.BOND_NONE);
+                int current = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,
+                        BluetoothDevice.BOND_NONE);
+                log("配对状态变化：" + safeDeviceName(device) + "，"
+                        + bondStateName(previous) + " -> " + bondStateName(current));
+                if (current == BluetoothDevice.BOND_BONDED) {
+                    log("iReader 已完成蓝牙绑定。若尚未出现 HID 特征读取/CCCD 订阅，请在 iReader 中断开 PageBridge 后重新连接。");
+                } else if (current == BluetoothDevice.BOND_NONE
+                        && previous == BluetoothDevice.BOND_BONDING) {
+                    log("蓝牙绑定未完成或被拒绝；请检查手机/iReader 是否出现配对确认提示。");
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(bondStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                context.registerReceiver(bondStateReceiver, filter);
+            }
+            bondReceiverRegistered = true;
+        } catch (Exception e) {
+            log("注册蓝牙配对状态监听失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
+    private void unregisterBondStateReceiver() {
+        if (!bondReceiverRegistered || bondStateReceiver == null) return;
+        try {
+            context.unregisterReceiver(bondStateReceiver);
+        } catch (Exception ignored) { }
+        bondReceiverRegistered = false;
+        bondStateReceiver = null;
+    }
+
+    private String bondStateName(int state) {
+        if (state == BluetoothDevice.BOND_BONDED) return "BOND_BONDED(已绑定)";
+        if (state == BluetoothDevice.BOND_BONDING) return "BOND_BONDING(绑定中)";
+        if (state == BluetoothDevice.BOND_NONE) return "BOND_NONE(未绑定)";
+        return "UNKNOWN(" + state + ")";
+    }
+
+    private String safeDeviceName(BluetoothDevice device) {
+        try {
+            String name = device != null ? device.getName() : null;
+            return name != null && !name.isEmpty() ? name : "未命名设备";
+        } catch (Exception e) {
+            return "设备名称不可读";
+        }
+    }
+
+    private void requestBondIfNeeded(BluetoothDevice device) {
+        if (device == null) return;
+        String id = safeAddress(device);
+        bondTrackedDevices.add(id);
+        try {
+            int state = device.getBondState();
+            log("连接设备=" + safeDeviceName(device) + "；当前绑定状态=" + bondStateName(state));
+            if (state == BluetoothDevice.BOND_NONE) {
+                log("HOGP 的 HID 特征需要加密链路；设备尚未绑定，正在请求 Android 启动蓝牙配对流程。");
+                boolean requested = device.createBond();
+                log("createBond() 请求结果=" + requested + "；若手机或 iReader 出现确认提示，请允许配对。");
+                if (!requested) {
+                    log("系统未能立即启动配对。请在 iReader 的蓝牙列表中删除 PageBridge，再重新搜索连接；同时检查手机是否弹出配对提示。");
+                }
+            } else if (state == BluetoothDevice.BOND_BONDING) {
+                log("设备正在进行蓝牙绑定，等待系统完成配对。");
+            } else {
+                log("设备已绑定；接下来应建立加密链路并读取 HID 特征。");
+            }
+        } catch (SecurityException e) {
+            log("读取/请求蓝牙绑定状态被系统拒绝：" + e.getMessage());
+        } catch (Exception e) {
+            log("请求蓝牙绑定时异常：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
     }
 
     private static UUID uuid16(int shortUuid) {
@@ -138,9 +238,10 @@ final class BleHidServer {
 
         try {
             if (gattServer != null) stopInternal(false);
+            registerBondStateReceiver();
             oldAdapterName = adapter.getName();
             try {
-                nameChanged = adapter.setName("PageBridge 0.3");
+                nameChanged = adapter.setName("PageBridge 0.3.2");
                 if (!nameChanged) log("系统未接受蓝牙名称修改，将继续使用原名称进行广播");
             } catch (SecurityException e) {
                 nameChanged = false;
@@ -150,6 +251,7 @@ final class BleHidServer {
             gattServer = bluetoothManager.openGattServer(context, gattCallback);
             if (gattServer == null) {
                 log("openGattServer 返回 null");
+                unregisterBondStateReceiver();
                 restoreAdapterName();
                 return false;
             }
@@ -294,7 +396,9 @@ final class BleHidServer {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connectedDevices.put(id, device);
                 stopAdvertisingForConnection();
-                log("BLE HID 主机已连接，status=" + status + "；等待主机发现服务并订阅键盘报告");
+                log("BLE HID 主机已连接，status=" + status + "；设备=" + safeDeviceName(device));
+                requestBondIfNeeded(device);
+                log("等待主机完成安全配对、发现 HID 服务并订阅键盘报告");
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connectedDevices.remove(id);
                 reportSubscribers.remove(id);
@@ -314,6 +418,7 @@ final class BleHidServer {
         @Override
         public void onCharacteristicReadRequest(BluetoothDevice device, int requestId,
                                                 int offset, BluetoothGattCharacteristic characteristic) {
+            log("收到特征读取请求：" + shortUuid(characteristic.getUuid()) + "，offset=" + offset);
             byte[] value = getCharacteristicValue(characteristic);
             if (offset > value.length) {
                 gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null);
@@ -329,6 +434,9 @@ final class BleHidServer {
                                                  BluetoothGattCharacteristic characteristic,
                                                  boolean preparedWrite, boolean responseNeeded,
                                                  int offset, byte[] value) {
+            log("收到特征写入请求：" + shortUuid(characteristic.getUuid())
+                    + "，value=" + bytesToHex(value) + "，offset=" + offset
+                    + "，prepared=" + preparedWrite);
             int status = BluetoothGatt.GATT_SUCCESS;
             if (PROTOCOL_MODE.equals(characteristic.getUuid())) {
                 if (value != null && value.length > 0 && (value[0] == 0x00 || value[0] == 0x01)) {
@@ -358,6 +466,7 @@ final class BleHidServer {
         @Override
         public void onDescriptorReadRequest(BluetoothDevice device, int requestId, int offset,
                                             BluetoothGattDescriptor descriptor) {
+            log("收到描述符读取请求：" + shortUuid(descriptor.getUuid()) + "，offset=" + offset);
             byte[] value;
             String id = safeAddress(device);
             UUID parentUuid = descriptor.getCharacteristic() != null
@@ -387,6 +496,12 @@ final class BleHidServer {
                                              BluetoothGattDescriptor descriptor,
                                              boolean preparedWrite, boolean responseNeeded,
                                              int offset, byte[] value) {
+            UUID writeParentUuid = descriptor.getCharacteristic() != null
+                    ? descriptor.getCharacteristic().getUuid() : null;
+            log("收到描述符写入请求：descriptor=" + shortUuid(descriptor.getUuid())
+                    + "，parent=" + (writeParentUuid != null ? shortUuid(writeParentUuid) : "unknown")
+                    + "，value=" + bytesToHex(value) + "，offset=" + offset
+                    + "，prepared=" + preparedWrite);
             int status = BluetoothGatt.GATT_SUCCESS;
             boolean enabled = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
             String id = safeAddress(device);
@@ -431,7 +546,8 @@ final class BleHidServer {
     }
 
     private void startAdvertising() {
-        if (advertiser == null || advertising) return;
+        // A delayed disconnect callback must not restart advertising after stopInternal() closed the server.
+        if (gattServer == null || advertiser == null || advertising) return;
         try {
             AdvertiseSettings settings = new AdvertiseSettings.Builder()
                     .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
@@ -545,6 +661,8 @@ final class BleHidServer {
         connectedDevices.clear();
         reportSubscribers.clear();
         bootSubscribers.clear();
+        bondTrackedDevices.clear();
+        unregisterBondStateReceiver();
         restoreAdapterName();
         if (writeLog) log("BLE HID GATT Server 与广播已停止");
     }
@@ -574,6 +692,16 @@ final class BleHidServer {
 
     private String shortUuid(UUID uuid) {
         return uuid.toString().substring(4, 8).toUpperCase(java.util.Locale.US);
+    }
+
+    private String bytesToHex(byte[] value) {
+        if (value == null) return "null";
+        StringBuilder out = new StringBuilder();
+        for (byte b : value) {
+            if (out.length() > 0) out.append(' ');
+            out.append(String.format(java.util.Locale.US, "%02X", b & 0xFF));
+        }
+        return out.toString();
     }
 
     private void log(String message) {
