@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">PageBridge 0.4.1</string>
-    <string name="accessibility_service_description">仅用于捕获并记录蓝牙遥控器发出的按键事件；不会读取屏幕内容，也不会拦截按键。</string>
+    <string name="app_name">PageBridge 0.3.6</string>
+    <string name="accessibility_service_description">仅用于测试并记录蓝牙遥控器发出的按键事件；不会读取屏幕内容，也不会拦截按键。</string>
 </resources>

@@ -1,13 +1,14 @@
-PageBridge 0.4.1 测试清单
+PageBridge 0.3.6 测试清单
 
-1. YYYKQ 已连接，且无障碍日志出现 KEY EVENT。
-2. 点击启动经典 HID，系统允许可发现 300 秒。
-3. 日志出现 HID_DEVICE Profile Proxy 已连接。
-4. 日志出现 onAppStatusChanged registered=true。
-5. iReader 搜索手机系统蓝牙名称并配对。
-6. 日志出现 HID 主机连接成功，设备名为 iReader。
-7. 点击 PageDown，sendReport 返回 true。
-8. iReader 实际翻页。
-9. 注册 HID 和连接 iReader 后，再按 YYYKQ，确认 KEY EVENT 是否仍出现。
-10. Activity 重建时确认“管理器 id”保持一致；不应出现第二次重复 registerApp()。
-11. 完成后复制完整诊断日志。
+[ ] Windows 删除旧的 PageBridge 配对记录
+[ ] 手机安装并启动 0.3.6 BLE HID Server
+[ ] Windows 配对并连接 PageBridge 0.3.6
+[ ] 日志出现 PnP ID=01 A2 FC 42 50 36 00
+[ ] 日志出现 parent=2A4D, value=01 00
+[ ] 日志出现唯一 Report Input 通知订阅=开启
+[ ] Windows 页面响应 PageDown
+[ ] 同时按 YYYKQ，仍能看到 KEY EVENT
+[ ] Windows 删除旧配对
+[ ] iReader 删除旧 PageBridge 配对记录
+[ ] iReader 配对、连接并订阅 2A4D CCCD
+[ ] iReader 响应 PageDown

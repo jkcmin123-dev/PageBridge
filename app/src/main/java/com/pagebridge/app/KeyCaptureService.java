@@ -20,25 +20,32 @@ public class KeyCaptureService extends AccessibilityService {
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
         if (event == null) return false;
+
         int deviceId = event.getDeviceId();
         InputDevice inputDevice = InputDevice.getDevice(deviceId);
         String deviceName = inputDevice != null ? inputDevice.getName() : "unknown";
         String action = event.getAction() == KeyEvent.ACTION_DOWN ? "DOWN" :
                 event.getAction() == KeyEvent.ACTION_UP ? "UP" : "ACTION_" + event.getAction();
+        String keyName = KeyEvent.keyCodeToString(event.getKeyCode());
         String line = "action=" + action
-                + ", key=" + KeyEvent.keyCodeToString(event.getKeyCode())
+                + ", key=" + keyName
                 + ", keyCode=" + event.getKeyCode()
                 + ", device=" + deviceName
                 + ", deviceId=" + deviceId
                 + ", repeat=" + event.getRepeatCount()
                 + ", source=0x" + Integer.toHexString(event.getSource());
+
         LogStore.setLastKey(this, line);
         LogStore.add(this, "KEY EVENT: " + line);
+
+        // Diagnostic-only build: observe the event but do not consume it.
         return false;
     }
 
     @Override
-    public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) { }
+    public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
+        // No screen content is requested or processed in this test build.
+    }
 
     @Override
     public void onInterrupt() {

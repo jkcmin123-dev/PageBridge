@@ -1,15 +1,14 @@
-GitHub 网页上传说明（PageBridge 0.4.1）
+GitHub 网页上传说明（PageBridge 0.3.6）
 
-1. 解压 PageBridge-0.4.1-source.zip。
-2. 将 PageBridge-0.4.1 文件夹中的全部内容上传到原 PageBridge 仓库根目录，覆盖旧项目文件。注意本版已经删除 0.3.x 的 BleHidServer.java；不要把旧的 app/src 目录再覆盖回来。
-3. 确认仓库中存在 .github/workflows/build-apk.yml。网页上传若漏掉隐藏目录，可通过 Add file → Create new file 创建该文件，并复制本文件下方的 YAML 内容。
-4. 打开 Actions，运行 Build PageBridge 0.4.1 APK。
-5. 成功后下载 Artifact：PageBridge-0.4.1-debug。
-6. 解压 Artifact，安装 app-debug.apk。
+1. 解压 PageBridge-0.3.6-source.zip。
+2. 将 PageBridge-0.3.6 文件夹中的所有内容上传到 GitHub 仓库根目录，覆盖同名文件。
+3. 确认 .github/workflows/build-apk.yml 已存在。若网页上传遗漏隐藏目录，可通过 Add file → Create new file 创建 .github/workflows/build-apk.yml，并粘贴下面内容。
+4. 打开 Actions，运行 Build PageBridge 0.3 APK。
+5. 成功后下载 Artifact：PageBridge-0.3.6-debug。
 
 --- 以下为 build-apk.yml 内容 ---
 
-name: Build PageBridge 0.4.1 APK
+name: Build PageBridge 0.3 APK
 
 on:
   push:
@@ -44,6 +43,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PageBridge-0.4.1-debug
+          name: PageBridge-0.3.6-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

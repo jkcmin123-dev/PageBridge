@@ -15,7 +15,6 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -23,36 +22,28 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 public class MainActivity extends Activity {
-    private static final int REQUEST_BT_PERMISSIONS = 401;
-    private static final int REQUEST_DISCOVERABLE = 402;
-
+    private static final int REQUEST_BT_PERMISSIONS = 301;
     private final Handler handler = new Handler();
-    private ClassicHidKeyboard classicHid;
+    private BleHidServer bleHidServer;
     private TextView accessibilityStatus;
     private TextView lastKeyStatus;
-    private TextView hidStatus;
+    private TextView bleStatus;
     private TextView logView;
     private boolean permissionRequestPending;
-    private boolean discoverabilityRequestPending;
 
     private final Runnable refreshRunnable = new Runnable() {
         @Override public void run() {
             refreshUi();
-            handler.postDelayed(this, 600);
+            handler.postDelayed(this, 700);
         }
     };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        classicHid = ((PageBridgeApp) getApplication()).getClassicHidKeyboard();
+        bleHidServer = new BleHidServer(this);
         buildUi();
-        LogStore.add(this, "PageBridge 0.4.1 Activity 已创建/重建；复用进程级 HID 管理器 id="
-                + classicHid.getDebugId() + "；savedInstanceState=" + (savedInstanceState != null));
-        LogStore.add(this, "当前 HID 管理器状态：" + classicHid.getStatus());
-        LogStore.add(this, "重要限制：系统文档说明注册 HID Device 应用期间 HID Host 服务会被禁用；需实测 YYYKQ 的 BLE 按键输入是否仍然可用");
-        LogStore.add(this, "测试提示：启动后保持本 APP 在前台；请从 iReader 上搜索/配对手机，不要切到手机蓝牙设置");
+        LogStore.add(this, "PageBridge 0.3.6 已启动；使用 Report-only 最小 HID 服务诊断；暂不做按键转发/映射");
         refreshUi();
     }
 
@@ -72,12 +63,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(refreshRunnable);
-        // Do not close the HID proxy here. Android may recreate this Activity
-        // while the process-level BluetoothHidDevice registration is active.
-        // PageBridgeApp owns the controller; explicit stop is the UI button.
-        LogStore.add(this, "MainActivity onDestroy；保留进程级 HID 管理器 id="
-                + (classicHid == null ? "null" : classicHid.getDebugId())
-                + "；isFinishing=" + isFinishing());
+        // Keep the BLE peripheral alive while the Activity is merely sent to the background.
+        // It will be closed when the Activity is finishing normally.
+        if (isFinishing() && bleHidServer != null) bleHidServer.stop();
         super.onDestroy();
     }
 
@@ -88,60 +76,42 @@ public class MainActivity extends Activity {
         root.setPadding(dp(18), dp(16), dp(18), dp(28));
         scroll.addView(root);
 
-        addText(root, "PageBridge 0.4.1", 25, true, 0, 8);
-        addText(root,
-                "新路线验证版：输入端继续使用已验证的无障碍按键捕获；输出端改用 Android 系统原生 BluetoothHidDevice API，模拟纯经典蓝牙键盘。此版本只发送测试键，不做自动映射。",
-                14, false, 0, 14);
+        addText(root, "PageBridge 0.3.6", 25, true, 0, 8);
+        addText(root, "兼容性验证版：输入端捕获 YYYKQ 按键；输出端只提供一个最简 Report-Protocol 键盘输入报告，用于确认主机是否会订阅 CCCD。", 14, false, 0, 14);
 
-        addSection(root, "一、输入端：YYYKQ 按键捕获");
+        addSection(root, "一、输入端：捕获 YYYKQ 按键");
         accessibilityStatus = addText(root, "无障碍服务状态：检查中", 15, true, 0, 5);
         lastKeyStatus = addText(root, "最近按键：尚未捕获到按键事件", 14, false, 0, 8);
         addButton(root, "① 打开无障碍设置并启用 PageBridge 按键捕获", v -> {
             try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
             catch (Exception e) { toast("无法打开无障碍设置：" + e.getMessage()); }
         });
-        addButton(root, "② 打开手机蓝牙设置（仅用于启动本方案前连接 YYYKQ）", v -> {
+        addButton(root, "② 打开蓝牙设置，检查 YYYKQ 已连接", v -> {
             try { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
             catch (Exception e) { toast("无法打开蓝牙设置：" + e.getMessage()); }
         });
-        addText(root,
-                "先让手机系统连接 YYYKQ，并确认按键事件能出现在日志中。之后再启动下方经典 HID 键盘。注册 HID Device 可能影响系统 HID Host 服务，因此启动后必须再按一次 YYYKQ，检查输入端是否仍正常。",
-                13, false, 0, 14);
+        addText(root, "测试方法：先在系统蓝牙设置中让 YYYKQ 连接手机；再启用上面的无障碍服务。返回本页，按遥控器任意实体按键。若成功，下面的日志会出现 KEY EVENT，并显示设备名是否为 YYYKQ。\n\n注意：本版只观察按键，返回 false，不会拦截按键；音量键等系统按键可能受 Flyme/Android 限制。若另一个无障碍服务已占用按键过滤权，本服务也可能收不到事件。", 13, false, 0, 14);
 
-        addSection(root, "二、输出端：Android 原生经典蓝牙 HID 键盘");
-        hidStatus = addText(root, "经典 HID 状态：尚未请求系统服务", 15, true, 0, 6);
-        addButton(root, "③ 启动经典蓝牙 HID 键盘（请求可被发现 5 分钟）", v -> startClassicHid());
-        addButton(root, "④ 尝试连接已配对的 iReader", v -> {
-            if (classicHid == null || !classicHid.connectToPairedIReader()) {
-                toast("没有发出 iReader 连接请求；请查看日志确认是否已配对、名称是否可识别");
-            }
-        });
-        addButton(root, "⑤ 发送测试键：PageDown", v -> {
-            if (classicHid == null || !classicHid.sendPageDown()) {
-                toast("发送失败。请确认 HID 应用已注册，且 iReader 已建立经典 HID 连接。");
-            }
-        });
-        addButton(root, "⑥ 停止并注销经典 HID 键盘", v -> {
-            if (classicHid != null) classicHid.stopRegistration();
+        addSection(root, "二、输出端：手机模拟 BLE HID 键盘");
+        bleStatus = addText(root, "BLE 键盘状态：尚未启动", 15, true, 0, 6);
+        addButton(root, "③ 启动 BLE HID 键盘（PageBridge 0.3.6）", v -> startBleServer());
+        addButton(root, "④ 停止 BLE HID 键盘", v -> {
+            if (bleHidServer != null) bleHidServer.stop();
             refreshUi();
         });
-        addText(root,
-                "操作方法：\n"
-                + "1. 点击③，允许系统弹出的“允许其他设备发现此手机”请求。\n"
-                + "2. 系统回到本 APP 后，等待日志显示“HID 键盘应用注册成功”。\n"
-                + "3. 保持本 APP 在手机前台，不要切换到其他手机应用。\n"
-                + "4. 在 iReader 的蓝牙设置里搜索手机当前的蓝牙名称（日志会显示本机蓝牙名称），与手机配对。注意：iReader 看到的设备名可能是手机系统名称；SDP 服务名是 PageBridge Keyboard。\n"
-                + "5. 如果配对后没有自动连接，回到仍在前台的本 APP，点击④尝试连接已配对 iReader。\n"
-                + "6. 日志出现“HID 主机连接成功”后，点击⑤，观察 iReader 是否翻页。\n\n"
-                + "本版不创建 BLE GATT Server，不会出现 0.3.x 的 CCCD 订阅步骤。Android 官方文档提示：注册 BluetoothHidDevice 应用时系统 HID Host 服务会被禁用，而且应用不在前台时可能被自动注销。YYYKQ 的按键捕获是否受影响，需要你在注册后实际按键验证。",
-                13, false, 0, 14);
+        addButton(root, "⑤ 发送测试键：PageDown（翻下一页）", v -> {
+            if (bleHidServer == null || !bleHidServer.sendPageDown()) {
+                toast("未能发送。请先确认 iReader 已连接并订阅 HID 键盘报告。");
+            }
+        });
+        addText(root, "测试方法：点击启动；启动成功后，手机蓝牙名称可能暂时显示为 PageBridge 0.3.6。然后在 iReader 的蓝牙键盘/设备配对界面搜索并连接 PageBridge 0.3.6。连接后回到本 APP，查看日志中的“绑定状态”。若出现系统配对提示，请在手机或 iReader 上按提示确认。HOGP 需要完成绑定与加密；本版只提供 Report Protocol，不提供 Boot Protocol、Protocol Mode 或 LED 输出。只有看到主机对唯一 Report Input(2A4D) 写入 CCCD=01 00 并出现“通知订阅=开启”，才算完成准备。必要时在 iReader 中断开后重新连接，再点击“发送测试键：PageDown”。如果电纸书翻到下一页，说明手机 BLE HID 输出链路打通。\n\n本版不负责自动连接 iReader，也不保证每台手机都支持 BLE 外设广播；若启动失败，日志会显示具体系统错误。将本 APP 切到后台去 iReader 配对时，不要从最近任务中划掉它。", 13, false, 0, 14);
 
-        addSection(root, "三、诊断日志（测试后请完整复制）");
+        addSection(root, "三、诊断日志（请在测试后复制发回）");
         logView = addText(root, "", 12, false, 0, 8);
         logView.setTextIsSelectable(true);
         addButton(root, "复制全部诊断日志", v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            cm.setPrimaryClip(ClipData.newPlainText("PageBridge 0.4.1 log", LogStore.getLog(this)));
+            cm.setPrimaryClip(ClipData.newPlainText("PageBridge 0.3.6 log", LogStore.getLog(this)));
             toast("日志已复制，可以粘贴到聊天中");
         });
         addButton(root, "清空日志", v -> {
@@ -149,14 +119,12 @@ public class MainActivity extends Activity {
             LogStore.add(this, "日志已清空");
             refreshUi();
         });
-        addText(root,
-                "成功标准：先看到 HID 应用注册成功，再看到 iReader 的 HID 主机连接回调，最后 PageDown 发送报告返回 true 且电纸书翻页。若注册期间 YYYKQ 输入中断，也请记录，这是 Android 系统双角色限制的重要证据。",
-                12, false, 0, 8);
 
+        addText(root, "测试范围说明：0.3 是探路版，不包含 0.2.x 的旧 GATT Client 订阅代码，也不包含完整按键映射/后台转发。只有当输入捕获和 BLE HID 输出分别通过实机测试后，才值得合并成下一版。", 12, false, 0, 8);
         setContentView(scroll);
     }
 
-    private void startClassicHid() {
+    private void startBleServer() {
         if (Build.VERSION.SDK_INT >= 31 && !hasBluetoothPermissions()) {
             if (!permissionRequestPending) {
                 permissionRequestPending = true;
@@ -165,54 +133,10 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        beginDiscoverableFlow();
-    }
-
-    private void beginDiscoverableFlow() {
-        if (discoverabilityRequestPending) {
-            toast("已经请求系统开启可发现状态，请先完成系统弹窗");
-            return;
-        }
-        if (classicHid == null) {
-            classicHid = ((PageBridgeApp) getApplication()).getClassicHidKeyboard();
-            LogStore.add(this, "恢复进程级 HID 管理器引用；id=" + classicHid.getDebugId());
-        }
-        boolean readyRequest = classicHid.prepareProfile();
-        if (!readyRequest) {
-            toast("系统 HID_DEVICE Profile 请求未成功，请查看日志");
-            return;
-        }
-        try {
-            Intent intent = new Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
-            intent.putExtra(android.bluetooth.BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300);
-            discoverabilityRequestPending = true;
-            startActivityForResult(intent, REQUEST_DISCOVERABLE);
-        } catch (SecurityException e) {
-            discoverabilityRequestPending = false;
-            LogStore.add(this, "请求手机进入经典蓝牙可发现状态权限错误：" + e.getMessage());
-            toast("无法请求蓝牙可发现状态，请检查附近设备权限");
-        } catch (Exception e) {
-            discoverabilityRequestPending = false;
-            LogStore.add(this, "请求手机进入可发现状态异常：" + e.getClass().getSimpleName() + ": " + e.getMessage());
-            toast("无法请求蓝牙可发现状态：" + e.getMessage());
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_DISCOVERABLE) {
-            discoverabilityRequestPending = false;
-            if (resultCode > 0) {
-                LogStore.add(this, "系统允许手机可被发现，时长=" + resultCode + " 秒");
-                if (classicHid != null) classicHid.setDiscoverabilityGranted(true);
-            } else {
-                LogStore.add(this, "用户拒绝或系统未能开启蓝牙可发现状态；未注册 HID 应用");
-                if (classicHid != null) classicHid.setDiscoverabilityGranted(false);
-                toast("未允许蓝牙可发现，HID 键盘未注册");
-            }
-            refreshUi();
-        }
+        if (bleHidServer == null) bleHidServer = new BleHidServer(this);
+        boolean started = bleHidServer.start();
+        if (!started) toast("启动未完成，请查看下方诊断日志");
+        refreshUi();
     }
 
     private boolean hasBluetoothPermissions() {
@@ -228,10 +152,10 @@ public class MainActivity extends Activity {
             boolean granted = grantResults.length >= 2
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED
                     && grantResults[1] == PackageManager.PERMISSION_GRANTED;
-            if (granted) beginDiscoverableFlow();
+            if (granted) startBleServer();
             else {
-                LogStore.add(this, "用户未授予 Bluetooth Connect/Advertise 权限，经典 HID 无法启动");
-                toast("需要授予附近设备/蓝牙权限才能启动经典 HID 键盘");
+                LogStore.add(this, "用户未授予 Bluetooth Connect/Advertise 权限，BLE HID 服务无法启动");
+                toast("需要授予附近设备/蓝牙权限才能启动 BLE 键盘");
             }
             refreshUi();
         }
@@ -242,7 +166,15 @@ public class MainActivity extends Activity {
         boolean enabled = isKeyCaptureEnabled();
         accessibilityStatus.setText("无障碍服务状态：" + (enabled ? "已启用" : "未启用（请点上方按钮开启）"));
         lastKeyStatus.setText("最近按键：" + LogStore.getLastKey(this));
-        hidStatus.setText("经典 HID 状态：" + (classicHid == null ? "尚未请求系统服务" : classicHid.getStatus()));
+        if (bleHidServer == null) {
+            bleStatus.setText("BLE 键盘状态：尚未启动");
+        } else {
+            String state = bleHidServer.connectedCount() > 0 ? "主机已连接（广播暂停）"
+                    : (bleHidServer.isAdvertising() ? "正在广播" : "未广播/启动中");
+            bleStatus.setText("BLE 键盘状态：" + state
+                    + "；已连接主机=" + bleHidServer.connectedCount()
+                    + "；已订阅报告=" + bleHidServer.subscriberCount());
+        }
         logView.setText(LogStore.getLog(this));
     }
 

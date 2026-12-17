@@ -11,7 +11,7 @@ final class LogStore {
     private static final String PREFS = "pagebridge_diagnostics";
     private static final String LOG = "log";
     private static final String LAST_KEY = "last_key";
-    private static final int MAX_CHARS = 12000;
+    private static final int MAX_CHARS = 9000;
 
     private LogStore() {}
 
@@ -19,7 +19,8 @@ final class LogStore {
         String stamp = new SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()).format(new Date());
         SharedPreferences p = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String old = p.getString(LOG, "");
-        String next = old + stamp + "  " + message + "\n";
+        String line = stamp + "  " + message + "\n";
+        String next = old + line;
         if (next.length() > MAX_CHARS) next = next.substring(next.length() - MAX_CHARS);
         p.edit().putString(LOG, next).apply();
     }

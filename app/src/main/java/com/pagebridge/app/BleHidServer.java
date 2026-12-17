@@ -47,7 +47,12 @@ final class BleHidServer {
     private static final UUID BATTERY_LEVEL = uuid16(0x2A19);
 
     private static final byte[] HID_INFO_VALUE = new byte[]{0x11, 0x01, 0x00, 0x02};
-    private static final byte[] PNP_ID_VALUE = new byte[]{0x01, (byte) 0xFF, (byte) 0xFF, 0x01, 0x00, 0x01, 0x00};
+    // Diagnostic identity for this Meizu-hosted virtual HID device.
+    // Vendor ID Source=Bluetooth SIG (0x01), Vendor ID=Meizu Company Identifier 0xFCA2
+    // (little-endian A2 FC), Product ID=0x5042 (local PageBridge test ID),
+    // Product Version=0x0036 (BCD 0.3.6). Test identity only; do not ship as a
+    // commercial Meizu product identity without an officially assigned product ID.
+    private static final byte[] PNP_ID_VALUE = new byte[]{0x01, (byte) 0xA2, (byte) 0xFC, 0x42, 0x50, 0x36, 0x00};
     // Minimal Report-Protocol keyboard descriptor: one 8-byte input report (Report ID 1).
     // No Boot Protocol characteristics and no LED output report in this compatibility probe.
     private static final byte[] REPORT_MAP_VALUE = new byte[]{
@@ -232,7 +237,7 @@ final class BleHidServer {
             registerBondStateReceiver();
             oldAdapterName = adapter.getName();
             try {
-                nameChanged = adapter.setName("PageBridge 0.3.5");
+                nameChanged = adapter.setName("PageBridge 0.3.6");
                 if (!nameChanged) log("系统未接受蓝牙名称修改，将继续使用原名称进行广播");
             } catch (SecurityException e) {
                 nameChanged = false;
@@ -393,7 +398,8 @@ final class BleHidServer {
             gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, part);
             log("主机读取特征：" + shortUuid(characteristic.getUuid()) + "，offset=" + offset
                     + "，响应长度=" + part.length
-                    + (REPORT_MAP.equals(characteristic.getUuid()) ? "，Report Map=" + bytesToHex(part) : ""));
+                    + (REPORT_MAP.equals(characteristic.getUuid()) ? "，Report Map=" + bytesToHex(part) : "")
+                    + (PNP_ID.equals(characteristic.getUuid()) ? "，PnP ID=" + bytesToHex(part) : ""));
         }
 
         @Override
