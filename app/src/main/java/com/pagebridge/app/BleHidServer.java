@@ -41,6 +41,7 @@ final class BleHidServer {
     private static final UUID REPORT = uuid16(0x2A4D);
     private static final UUID PROTOCOL_MODE = uuid16(0x2A4E);
     private static final UUID BOOT_KEYBOARD_INPUT = uuid16(0x2A22);
+    private static final UUID BOOT_KEYBOARD_OUTPUT = uuid16(0x2A32);
     private static final UUID REPORT_REFERENCE = uuid16(0x2908);
     private static final UUID CCCD = uuid16(0x2902);
     private static final UUID DEVICE_INFORMATION = uuid16(0x180A);
@@ -93,6 +94,7 @@ final class BleHidServer {
 
     private BluetoothGattCharacteristic reportCharacteristic;
     private BluetoothGattCharacteristic bootInputCharacteristic;
+    private BluetoothGattCharacteristic bootOutputCharacteristic;
     private BluetoothGattCharacteristic protocolModeCharacteristic;
     private BluetoothGattDescriptor reportCccd;
     private BluetoothGattDescriptor bootCccd;
@@ -241,7 +243,7 @@ final class BleHidServer {
             registerBondStateReceiver();
             oldAdapterName = adapter.getName();
             try {
-                nameChanged = adapter.setName("PageBridge 0.3.2");
+                nameChanged = adapter.setName("PageBridge 0.3.3");
                 if (!nameChanged) log("系统未接受蓝牙名称修改，将继续使用原名称进行广播");
             } catch (SecurityException e) {
                 nameChanged = false;
@@ -313,12 +315,23 @@ final class BleHidServer {
                 BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED, new byte[8]);
         bootCccd = addCccd(bootInputCharacteristic);
 
+        // HIDS requires Boot Keyboard Input and Output Report characteristics as a pair
+        // for a keyboard that supports Boot Protocol. The output report carries LED state.
+        bootOutputCharacteristic = characteristic(BOOT_KEYBOARD_OUTPUT,
+                BluetoothGattCharacteristic.PROPERTY_READ
+                        | BluetoothGattCharacteristic.PROPERTY_WRITE
+                        | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
+                        | BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
+                new byte[]{0x00});
+
         hidService.addCharacteristic(hidInfo);
         hidService.addCharacteristic(reportMap);
         hidService.addCharacteristic(controlPoint);
         hidService.addCharacteristic(protocolModeCharacteristic);
         hidService.addCharacteristic(reportCharacteristic);
         hidService.addCharacteristic(bootInputCharacteristic);
+        hidService.addCharacteristic(bootOutputCharacteristic);
 
         disService = new BluetoothGattService(DEVICE_INFORMATION,
                 BluetoothGattService.SERVICE_TYPE_PRIMARY);
@@ -449,6 +462,15 @@ final class BleHidServer {
                 }
             } else if (HID_CONTROL_POINT.equals(characteristic.getUuid())) {
                 log("主机写入 HID Control Point=" + (value != null && value.length > 0 ? (value[0] & 0xFF) : -1));
+            } else if (BOOT_KEYBOARD_OUTPUT.equals(characteristic.getUuid())) {
+                if (value == null || value.length != 1) {
+                    status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
+                    log("Boot Keyboard Output Report 长度无效");
+                } else {
+                    characteristic.setValue(value);
+                    log("主机写入 Boot Keyboard Output Report（键盘 LED 状态）=0x"
+                            + bytesToHex(value));
+                }
             } else if (SCAN_INTERVAL_WINDOW.equals(characteristic.getUuid())) {
                 characteristic.setValue(value);
                 log("主机写入 Scan Interval Window");
