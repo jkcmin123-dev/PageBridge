@@ -46,9 +46,11 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        classicHid = new ClassicHidKeyboard(this);
+        classicHid = ((PageBridgeApp) getApplication()).getClassicHidKeyboard();
         buildUi();
-        LogStore.add(this, "PageBridge 0.4.0 已启动；输出端改用 Android 原生 BluetoothHidDevice（经典蓝牙 HID），不再创建 BLE GATT HID Server");
+        LogStore.add(this, "PageBridge 0.4.1 Activity 已创建/重建；复用进程级 HID 管理器 id="
+                + classicHid.getDebugId() + "；savedInstanceState=" + (savedInstanceState != null));
+        LogStore.add(this, "当前 HID 管理器状态：" + classicHid.getStatus());
         LogStore.add(this, "重要限制：系统文档说明注册 HID Device 应用期间 HID Host 服务会被禁用；需实测 YYYKQ 的 BLE 按键输入是否仍然可用");
         LogStore.add(this, "测试提示：启动后保持本 APP 在前台；请从 iReader 上搜索/配对手机，不要切到手机蓝牙设置");
         refreshUi();
@@ -70,7 +72,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(refreshRunnable);
-        if (isFinishing() && classicHid != null) classicHid.close();
+        // Do not close the HID proxy here. Android may recreate this Activity
+        // while the process-level BluetoothHidDevice registration is active.
+        // PageBridgeApp owns the controller; explicit stop is the UI button.
+        LogStore.add(this, "MainActivity onDestroy；保留进程级 HID 管理器 id="
+                + (classicHid == null ? "null" : classicHid.getDebugId())
+                + "；isFinishing=" + isFinishing());
         super.onDestroy();
     }
 
@@ -81,7 +88,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(18), dp(16), dp(18), dp(28));
         scroll.addView(root);
 
-        addText(root, "PageBridge 0.4.0", 25, true, 0, 8);
+        addText(root, "PageBridge 0.4.1", 25, true, 0, 8);
         addText(root,
                 "新路线验证版：输入端继续使用已验证的无障碍按键捕获；输出端改用 Android 系统原生 BluetoothHidDevice API，模拟纯经典蓝牙键盘。此版本只发送测试键，不做自动映射。",
                 14, false, 0, 14);
@@ -134,7 +141,7 @@ public class MainActivity extends Activity {
         logView.setTextIsSelectable(true);
         addButton(root, "复制全部诊断日志", v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            cm.setPrimaryClip(ClipData.newPlainText("PageBridge 0.4.0 log", LogStore.getLog(this)));
+            cm.setPrimaryClip(ClipData.newPlainText("PageBridge 0.4.1 log", LogStore.getLog(this)));
             toast("日志已复制，可以粘贴到聊天中");
         });
         addButton(root, "清空日志", v -> {
@@ -166,7 +173,10 @@ public class MainActivity extends Activity {
             toast("已经请求系统开启可发现状态，请先完成系统弹窗");
             return;
         }
-        if (classicHid == null) classicHid = new ClassicHidKeyboard(this);
+        if (classicHid == null) {
+            classicHid = ((PageBridgeApp) getApplication()).getClassicHidKeyboard();
+            LogStore.add(this, "恢复进程级 HID 管理器引用；id=" + classicHid.getDebugId());
+        }
         boolean readyRequest = classicHid.prepareProfile();
         if (!readyRequest) {
             toast("系统 HID_DEVICE Profile 请求未成功，请查看日志");

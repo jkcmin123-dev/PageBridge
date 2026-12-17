@@ -1,4 +1,4 @@
-PageBridge 0.4.0 测试清单
+PageBridge 0.4.1 测试清单
 
 1. YYYKQ 已连接，且无障碍日志出现 KEY EVENT。
 2. 点击启动经典 HID，系统允许可发现 300 秒。
@@ -9,4 +9,5 @@ PageBridge 0.4.0 测试清单
 7. 点击 PageDown，sendReport 返回 true。
 8. iReader 实际翻页。
 9. 注册 HID 和连接 iReader 后，再按 YYYKQ，确认 KEY EVENT 是否仍出现。
-10. 完成后复制完整诊断日志。
+10. Activity 重建时确认“管理器 id”保持一致；不应出现第二次重复 registerApp()。
+11. 完成后复制完整诊断日志。

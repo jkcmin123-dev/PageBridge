@@ -77,18 +77,23 @@ final class ClassicHidKeyboard {
     private boolean registered;
     private BluetoothDevice connectedHost;
     private byte protocolMode = BluetoothHidDevice.PROTOCOL_REPORT_MODE;
+    private final int debugId;
 
     ClassicHidKeyboard(Context context) {
         appContext = context.getApplicationContext();
         callbackExecutor = appContext.getMainExecutor();
+        debugId = System.identityHashCode(this);
+        LogStore.add(appContext, "创建 ClassicHidKeyboard 管理器 id=" + debugId);
     }
+
+    int getDebugId() { return debugId; }
 
     private final BluetoothProfile.ServiceListener profileListener = new BluetoothProfile.ServiceListener() {
         @Override
         public void onServiceConnected(int profile, BluetoothProfile proxy) {
             if (profile != BluetoothProfile.HID_DEVICE) return;
             hidDevice = (BluetoothHidDevice) proxy;
-            LogStore.add(appContext, "经典蓝牙 HID_DEVICE Profile Proxy 已连接；系统原生 HID Device API 可用");
+            LogStore.add(appContext, "经典蓝牙 HID_DEVICE Profile Proxy 已连接；系统原生 HID Device API 可用；管理器 id=" + debugId);
             tryRegisterApp();
         }
 
@@ -100,7 +105,7 @@ final class ClassicHidKeyboard {
                 registrationRequested = false;
                 registered = false;
                 connectedHost = null;
-                LogStore.add(appContext, "HID_DEVICE Profile Proxy 已断开；键盘服务不可用");
+                LogStore.add(appContext, "HID_DEVICE Profile Proxy 已断开；键盘服务不可用；管理器 id=" + debugId);
             }
         }
     };
@@ -111,7 +116,8 @@ final class ClassicHidKeyboard {
             registered = isRegistered;
             registrationRequested = isRegistered;
             if (isRegistered) {
-                LogStore.add(appContext, "系统回调：HID 键盘应用注册成功；SDP 名称=" + DEVICE_NAME
+                LogStore.add(appContext, "系统回调：HID 键盘应用注册状态=" + isRegistered
+                    + "；管理器 id=" + debugId + "；SDP 名称=" + DEVICE_NAME
                         + (pluggedDevice == null ? "；当前尚无 Virtual Cable 主机" : "；已有主机=" + safeName(pluggedDevice)));
             } else {
                 connectedHost = null;
@@ -124,7 +130,7 @@ final class ClassicHidKeyboard {
             String name = safeName(device);
             if (state == BluetoothProfile.STATE_CONNECTED) {
                 connectedHost = device;
-                LogStore.add(appContext, "HID 主机连接成功：" + name + "；STATE_CONNECTED");
+                LogStore.add(appContext, "HID 主机连接成功：" + name + "；STATE_CONNECTED；管理器 id=" + debugId);
             } else if (state == BluetoothProfile.STATE_CONNECTING) {
                 LogStore.add(appContext, "HID 主机正在连接：" + name);
             } else if (state == BluetoothProfile.STATE_DISCONNECTING) {
@@ -253,7 +259,9 @@ final class ClassicHidKeyboard {
     @SuppressLint("MissingPermission")
     boolean connectToPairedIReader() {
         if (hidDevice == null || !registered) {
-            LogStore.add(appContext, "无法手动连接：HID 键盘尚未注册");
+            LogStore.add(appContext, "无法手动连接：当前管理器 id=" + debugId
+                    + "；hidDevice=" + (hidDevice != null) + "；registered=" + registered
+                    + "；registrationRequested=" + registrationRequested);
             return false;
         }
         try {
@@ -290,7 +298,9 @@ final class ClassicHidKeyboard {
     boolean sendPageDown() {
         BluetoothDevice host = getConnectedHost();
         if (!registered || hidDevice == null) {
-            LogStore.add(appContext, "发送 PageDown 失败：HID 键盘应用未注册");
+            LogStore.add(appContext, "发送 PageDown 失败：当前管理器 id=" + debugId
+                    + "；hidDevice=" + (hidDevice != null) + "；registered=" + registered
+                    + "；registrationRequested=" + registrationRequested);
             return false;
         }
         if (host == null) {
@@ -340,11 +350,14 @@ final class ClassicHidKeyboard {
 
     @SuppressLint("MissingPermission")
     String getStatus() {
-        if (adapter == null) return "尚未请求 HID Profile";
-        if (hidDevice == null) return profileRequested ? "正在连接系统 HID_DEVICE Profile" : "HID Profile 未就绪";
-        if (!registered) return registrationRequested ? "已提交注册请求，等待系统确认" : "HID 应用尚未注册";
+        if (adapter == null) return "尚未请求 HID Profile（管理器 id=" + debugId + ")";
+        if (hidDevice == null) return (profileRequested ? "正在连接系统 HID_DEVICE Profile" : "HID Profile 未就绪")
+                + "（管理器 id=" + debugId + ")";
+        if (!registered) return (registrationRequested ? "已提交注册请求，等待系统确认" : "HID 应用尚未注册")
+                + "（管理器 id=" + debugId + ")";
         BluetoothDevice host = getConnectedHost();
-        return host == null ? "已注册，等待主机连接" : "已连接主机：" + safeName(host);
+        return (host == null ? "已注册，等待主机连接" : "已连接主机：" + safeName(host))
+                + "（管理器 id=" + debugId + ")";
     }
 
     boolean isRegistered() { return registered; }
@@ -352,12 +365,14 @@ final class ClassicHidKeyboard {
     void stopRegistration() {
         try {
             discoverabilityGranted = false;
-            registrationRequested = false;
-            if (hidDevice != null && (registered || registrationRequested)) {
+            boolean shouldUnregister = registered || registrationRequested;
+            if (hidDevice != null && shouldUnregister) {
                 boolean accepted = hidDevice.unregisterApp();
-                LogStore.add(appContext, "调用 unregisterApp()：" + accepted + "；当前 HID 主机会断开");
+                LogStore.add(appContext, "调用 unregisterApp()：" + accepted + "；当前 HID 主机会断开；管理器 id=" + debugId);
+                // Wait for onAppStatusChanged(false) to become authoritative.
             } else {
-                LogStore.add(appContext, "HID 应用当前未注册，无需注销");
+                registrationRequested = false;
+                LogStore.add(appContext, "HID 应用当前未注册，无需注销；管理器 id=" + debugId);
             }
         } catch (SecurityException e) {
             LogStore.add(appContext, "注销 HID 应用权限错误：" + e.getMessage());
