@@ -1,10 +1,13 @@
-PageBridge 0.3.4 测试记录
+PageBridge 0.3.5 测试清单
 
-[ ] 手机仍可捕获 YYYKQ 的 KEY EVENT
-[ ] BLE HID 服务成功启动
-[ ] iReader / Windows 11 能发现 PageBridge 0.3.4
-[ ] 配对后出现 HID 特征读取（2A4B / 2A50）
-[ ] 出现 Report/Boot Input CCCD 订阅（parent=2A4D / 2A22, value=01 00）
-[ ] 点击 PageDown 后主机页面滚动/电纸书翻页
-
-注意：BOND_BONDED 不等于 HID 连接成功；status=0 的 GATT 连接也不等于主机已订阅 HID 报告。
+[ ] GitHub Actions 编译成功
+[ ] 卸载旧 APK / 安装 0.3.5
+[ ] 删除 Windows 里旧 PageBridge 0.3.x 配对
+[ ] Windows 重新配对 PageBridge 0.3.5
+[ ] Windows 日志读取 Report Map 2A4B
+[ ] Report Reference 2908 响应 value=01 01
+[ ] CCCD 2902 被写入 value=01 00
+[ ] 日志显示通知订阅=开启
+[ ] PageDown 测试键能让 Windows 翻页/滚动
+[ ] 回到 iReader，删除旧配对后测试 0.3.5
+[ ] 复制完整诊断日志

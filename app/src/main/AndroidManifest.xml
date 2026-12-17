@@ -13,7 +13,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="PageBridge 0.3.4"
+        android:label="PageBridge 0.3.5"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 

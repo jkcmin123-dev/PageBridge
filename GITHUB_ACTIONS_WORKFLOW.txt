@@ -1,10 +1,10 @@
-GitHub 网页上传说明（PageBridge 0.3.4）
+GitHub 网页上传说明（PageBridge 0.3.5）
 
-1. 解压 PageBridge-0.3.4-source.zip。
-2. 将 PageBridge-0.3.4 文件夹中的所有内容上传到 GitHub 仓库根目录，覆盖同名文件。
+1. 解压 PageBridge-0.3.5-source.zip。
+2. 将 PageBridge-0.3.5 文件夹中的所有内容上传到 GitHub 仓库根目录，覆盖同名文件。
 3. 确认 .github/workflows/build-apk.yml 已存在。若网页上传遗漏隐藏目录，可通过 Add file → Create new file 创建 .github/workflows/build-apk.yml，并粘贴下面内容。
 4. 打开 Actions，运行 Build PageBridge 0.3 APK。
-5. 成功后下载 Artifact：PageBridge-0.3.4-debug。
+5. 成功后下载 Artifact：PageBridge-0.3.5-debug。
 
 --- 以下为 build-apk.yml 内容 ---
 
@@ -43,6 +43,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PageBridge-0.3.4-debug
+          name: PageBridge-0.3.5-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

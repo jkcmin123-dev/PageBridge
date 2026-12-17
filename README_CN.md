@@ -1,78 +1,60 @@
-# PageBridge 0.3.4（BLE HOGP 兼容性修正版）
+# PageBridge 0.3.5（Report-only 最小 HID 兼容性探针）
 
-## 本版改动
+## 这版要回答的问题
 
-0.3.4 保留 0.3.x 的两项独立验证路线：
+0.3.4 的 Windows 日志显示：Windows 已经连接手机，并读取了 HID Report Map、Report Reference 和输入报告特征，但没有向输入报告的 CCCD 写入 `01 00`，因此没有真正订阅键盘报告。
 
-- 输入端：Android 无障碍服务捕获系统收到的 YYYKQ 键盘 KeyEvent。
-- 输出端：手机作为 BLE GATT Server，提供 HID over GATT（HOGP）键盘服务。
+0.3.5 不再同时暴露 Report Protocol、Boot Protocol、Protocol Mode、键盘 LED 输出报告等多种路径，而是缩减为一个最小 Report-Protocol 键盘：
 
-本版针对 0.3.3 的实机日志做了几项协议修正：
+- HID Service `1812`
+- HID Information `2A4A`
+- Report Map `2A4B`
+- HID Control Point `2A4C`
+- 唯一的 Report Input `2A4D`（READ + NOTIFY）
+- CCCD `2902`
+- Report Reference `2908 = 01 01`（Report ID 1 / Input）
+- Device Information Service `180A`，含 PnP ID
+- Battery Service `180F`，含 Battery Level
 
-- Protocol Mode（0x2A4E）只声明 READ 和 WRITE WITHOUT RESPONSE，去掉了规范未要求的普通 WRITE。
-- 移除了可选的 Scan Parameters Service，避免之前把 Scan Interval Window（0x2A4F）错误声明为可读特征；此前 Windows 确实读取了这个被错误声明为可读的特征。
-- Report Map 增加常见键盘 LED 输出位图，并增加第二个 Report（0x2A4D）实例，以 Report Reference（01 02）标识为 Output；原有 Input Report 仍为 Report Reference（01 01），保留 CCCD 通知。
-- 保留 Boot Keyboard Input/Output（0x2A22/0x2A32）配套特征。
-- 增加 Report Map 实际响应内容和描述符所属特征实例的诊断日志。
+本版刻意不提供 Boot Keyboard Input/Output（`2A22`/`2A32`）、Protocol Mode（`2A4E`）和 LED Output Report。目的是减少主机选择协议路径时的歧义，并避免同一个 `2A4D` UUID 出现两个实例。
 
-这些修正提升了规范一致性，但尚不能保证 Windows 或 iReader 一定会接受服务；必须以本次实测结果为准。
+## 测试步骤
 
-## A. 输入端
+### 先用 Windows 11 做对照
 
-你此前的日志已经证明魅族 21 能通过无障碍服务捕获 YYYKQ 的 DPAD、PAGE_UP、PAGE_DOWN 和 VOLUME_UP 按键。0.3.4 不改变这一机制。
+1. 在 Windows「设置 → 蓝牙和设备」中删除以前配对的 PageBridge 0.3.x 设备，避免沿用旧的服务缓存。
+2. 在手机 PageBridge 0.3.5 中启动 BLE HID 键盘。
+3. 在 Windows 添加蓝牙设备，搜索并配对 `PageBridge 0.3.5`。
+4. 配对完成后保持页面停留约 15 秒，再回到 PageBridge 点“发送测试键：PageDown”。
+5. 复制完整日志。
 
-## B. 输出端：先做 Windows 11 对照测试
+### 再测 iReader
 
-Windows 11 内置支持 HOGP 1.0，可用作对照 BLE HID Host。若你手边有带蓝牙 LE 的 Windows 11 电脑，可按以下方式测试：
+Windows 测完后，在 Windows 删除 PageBridge 配对。随后在 iReader 中删除旧的 PageBridge 配对记录，重新搜索并尝试连接 0.3.5。观察是否出现唯一 Report Input 的 CCCD 写入。
 
-1. 暂时在 iReader 中删除/断开旧的 PageBridge 配对项，避免它抢先连接手机的 BLE 服务。
-2. 在手机上打开 PageBridge 0.3.4，启动 BLE HID 键盘。
-3. 在 Windows 11 打开“设置 → 蓝牙和设备 → 添加设备 → 蓝牙”，选择 `PageBridge 0.3.4` 并完成配对。
-4. 在 Windows 上打开一个有多行内容的文本编辑器或较长网页，回到手机 PageBridge，点击“发送测试键：PageDown”。
-5. 查看手机日志：
-   - 若出现 `收到特征读取请求：2A4B` 或 `2A50`，说明 Windows 已开始读取 HID Report Map / PnP ID。
-   - 若出现 `收到描述符写入请求`，并显示 `parent=2A4D` 或 `parent=2A22`、`value=01 00`，说明 Windows 已订阅键盘输入报告。
-   - 若订阅成功且 Windows 页面滚动，手机 BLE HID 输出端基本打通。
+## 成功标准
 
-若 Windows 测试成功、iReader 仍然配对但不读取 HID 特征/不订阅，问题就更可能在 iReader 的 BLE HOGP 主机支持或兼容性，而不是手机服务端最基本的报告通知流程。
+必须出现类似日志：
 
-若 Windows 也只配对、不读取 HID 特征，则仍需继续修正 Android GATT Server 或 HID 服务定义。
+```text
+收到描述符写入请求：descriptor=2902，parent=2A4D，...，value=01 00
+主机对唯一 Report Input(2A4D) 的通知订阅=开启
+描述符写入响应 status=0
+```
 
-若没有可用的 Windows 11 蓝牙设备，可以暂时跳过本节，先把 0.3.4 在 iReader 上的完整日志发回。
+随后点击 PageDown，预期出现发送成功日志，Windows 文本窗口或 iReader 应执行翻页。
 
-## C. iReader 测试
+如果仍然没有 CCCD 写入，重点看：
 
-1. 在 iReader 蓝牙列表中删除旧的 PageBridge 记录。
-2. 启动手机 PageBridge 0.3.4 的 BLE HID 服务。
-3. 在 iReader 中搜索并尝试连接 `PageBridge 0.3.4`。
-4. 若手机日志出现 HID 特征读取、CCCD 通知订阅，再点击 PageDown 测试。
-5. 如果仍然只有配对、没有 HID 读取或订阅，复制全部诊断日志。
+- 是否有 `收到特征读取请求：2A4B`（Report Map）
+- 是否有 `描述符读取响应：2908 ... value=01 01`（Report Reference）
+- 是否有 `描述符读取响应：2902 ... value=00 00`（CCCD 初始值）
+- Windows 是否保持连接，还是读完后立即断开
 
-## 重要区分
+## 重要说明
 
-- `BOND_BONDED`：已完成配对/保存绑定关系；不等同于 HID 键盘已初始化。
-- `onConnectionStateChange status=0`：Android GATT Server 收到成功的 LE 连接回调；不等同于 HID 服务已经被主机识别。
-- `2A4B` / `2A50` 读取、`2A4D` / `2A22` CCCD 写入：这是主机开始使用 HID 服务的关键证据。
-
-HOGP 主机应执行 HID 服务发现及所需的特征/描述符发现和配置。只有看到对应请求与输入报告通知订阅，才能说 HID 输出链路真正建立。
-
-## 构建
-
-将此文件夹内全部内容上传到 GitHub 仓库根目录，运行 Actions 中的 `Build PageBridge 0.3 APK`。下载 Artifacts：`PageBridge-0.3.4-debug`，解压后安装 `app-debug.apk`。
-
-如果网页上传遗漏 `.github` 隐藏目录，请依照 `GITHUB_ACTIONS_WORKFLOW.txt` 创建工作流。
-
-当前交付为源码包；本环境未运行 Android SDK 完成 APK 编译。APK 以 GitHub Actions 实际构建结果为准。
-
-
-## 0.3.4 本次协议修正
-
-- Protocol Mode (0x2A4E) 属性修正为 READ + WRITE WITHOUT RESPONSE。
-- 移除非必需的 Scan Parameters Service，避免 0x2A4F 被错误声明为可读特征。
-- 在 Report Map 中加入标准键盘 LED Output 报告，并增加相应的 Report (0x2A4D) 输出实例及 Report Reference (01 02)。
-- 保留 Input Report (Report Reference 01 01) 的 CCCD 通知订阅诊断。
-- 新日志会打印 Report Map 实际响应字节，以及读取描述符所属特征和实例号。
-
-重点观察 Windows / iReader 是否开始对 Input Report 的 CCCD 写入 `01 00`。若仍没有该写入，完整日志应包含 Report Map 响应内容，便于继续定位主机未进入订阅阶段的原因。
-
-注意：本版本仍只验证输入/输出端，不包含按键转发或映射；源码尚需通过 GitHub Actions 的实际 Android 编译和设备测试确认。
+- 0.3.5 不含按键转发或映射；只验证两端输入/输出接口。
+- 本版以 Windows 11 对照测试为主，Windows 通过后再回到 iReader。
+- Android `AdvertiseData.Builder` 的公开 API 不提供直接设置 Appearance AD 字段的方法；本版仍通过广播 HID Service UUID `1812` 和设备名称进行发现。HOGP 规范建议设备广播 Appearance，但它不是本次日志中 CCCD 未订阅的直接证据。
+- PnP ID 中的 VID 仍是原型占位值，不能用于正式产品身份识别。
+- 当前交付环境没有 Android SDK，未能在这里实际生成 APK。请通过 GitHub Actions 编译；若编译报错，请把完整报错贴回。
