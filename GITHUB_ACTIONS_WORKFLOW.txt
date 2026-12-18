@@ -1,10 +1,10 @@
-GitHub Actions 构建说明（PageBridge 0.3.7）
+GitHub Actions 构建说明（PageBridge 0.3.8）
 
-1. 将 PageBridge-0.3.7 文件夹内所有内容上传到 GitHub 仓库根目录。
-2. 确认隐藏目录 .github/workflows/build-apk.yml 已上传。
-3. 若网页没有上传隐藏目录，在 GitHub 选择 Add file > Create new file。
-4. 文件名填写：.github/workflows/build-apk.yml
-5. 内容可从源码包同路径的工作流文件复制。
-6. 打开 Actions，选择 Build PageBridge 0.3.7 APK，点击 Run workflow。
-7. 构建成功后，在运行记录底部下载 Artifact：PageBridge-0.3.7-debug。
-8. 解压 Artifact 得到 app-debug.apk 并安装。
+1. 解压 PageBridge-0.3.8-source.zip。
+2. 将 PageBridge-0.3.8 文件夹内所有内容上传到 GitHub 仓库根目录并覆盖旧文件。
+3. 确认 .github/workflows/build-apk.yml 已更新；如果网页上传遗漏隐藏目录，请按本文件提供的 workflow 内容手动创建。
+4. 打开 Actions，选择 Build PageBridge 0.3.8 APK，点击 Run workflow。
+5. 构建成功后，在运行记录底部下载 Artifact：PageBridge-0.3.8-debug。
+6. 解压 Artifact，安装其中的 app-debug.apk。
+
+本版 versionCode=13、versionName=0.3.8。若安装时签名冲突，先卸载旧版；卸载后需重新启用 PageBridge 无障碍服务。

@@ -1,12 +1,10 @@
-PageBridge 0.3.7 测试清单
-[ ] GitHub Actions 构建成功
-[ ] 安装并启用无障碍服务
-[ ] YYYKQ 连接成功，KEY EVENT 正常
-[ ] 启动 BLE HID Server
-[ ] onServiceAdded 回调依次出现 1812 / 180A / 180F
-[ ] 本机 getServices() 日志显示 HID(1812)=存在
-[ ] Windows Bluetooth LE Explorer 远端服务列表显示 1812
-[ ] Windows 读取 Report Map 和 Report Reference
-[ ] Windows 向 2A4D 的 CCCD 写入 01 00
-[ ] PageDown 测试键成功
-[ ] iReader 重复测试成功
+PageBridge 0.3.8 测试清单
+
+1. 安装 APK 后启用无障碍服务，手机连接 YYYKQ，确认按键出现 KEY EVENT。
+2. 启动 BLE HID 键盘。
+3. 查看 APP 中“扫描识别信息”：名称应为 PageBridge 0.3.8；显示地址读取是否受 Android 限制。
+4. 打开 Bluetooth LE Explorer 的 Advertisement Watcher，寻找 Complete Local Name = PageBridge 0.3.8，Service UUID = 1812。
+5. 请确认名称是否出现在主广播包中，而不是仅在 Scan Response 中。
+6. Windows 连接 PageBridge 后，查看是否读取 2A4A/2A4B/2A4D 和 2908/2902。
+7. 关键成功标志仍是对 Report Input(2A4D) 的 CCCD 写入 01 00，以及日志“通知订阅=开启”。
+8. 暂时不要把本版当成完整转发版；它仍是 BLE HID 兼容性诊断版，不含按键映射/转发。

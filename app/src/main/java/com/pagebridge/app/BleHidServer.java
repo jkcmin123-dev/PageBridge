@@ -46,6 +46,7 @@ final class BleHidServer {
     private static final UUID PNP_ID = uuid16(0x2A50);
     private static final UUID BATTERY_SERVICE = uuid16(0x180F);
     private static final UUID BATTERY_LEVEL = uuid16(0x2A19);
+    private static final String BROADCAST_NAME = "PageBridge 0.3.8";
 
     private static final byte[] HID_INFO_VALUE = new byte[]{0x11, 0x01, 0x00, 0x02};
     // Diagnostic identity for this Meizu-hosted virtual HID device.
@@ -95,6 +96,7 @@ final class BleHidServer {
     private volatile boolean advertising;
     private BluetoothGattCharacteristic reportCharacteristic;
     private BluetoothGattDescriptor reportCccd;
+    private volatile String scanIdentityText = "扫描识别信息：BLE HID 尚未启动。";
 
     private final Map<String, BluetoothDevice> connectedDevices = new ConcurrentHashMap<>();
     private final Set<String> reportSubscribers = ConcurrentHashMap.newKeySet();
@@ -254,6 +256,7 @@ final class BleHidServer {
     }
 
     boolean isAdvertising() { return advertising; }
+    String getScanIdentityText() { return scanIdentityText; }
     int connectedCount() { return connectedDevices.size(); }
     int subscriberCount() { return reportSubscribers.size(); }
 
@@ -280,6 +283,7 @@ final class BleHidServer {
             log("此手机未声明支持 Bluetooth LE");
             return false;
         }
+        updateScanIdentityText();
         advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) {
             log("BluetoothLeAdvertiser 为 null：手机/系统可能不支持 BLE 外设广播");
@@ -290,8 +294,9 @@ final class BleHidServer {
             registerBondStateReceiver();
             oldAdapterName = adapter.getName();
             try {
-                nameChanged = adapter.setName("PageBridge 0.3.6");
+                nameChanged = adapter.setName(BROADCAST_NAME);
                 if (!nameChanged) log("系统未接受蓝牙名称修改，将继续使用原名称进行广播");
+                updateScanIdentityText();
             } catch (SecurityException e) {
                 nameChanged = false;
                 log("设置 BLE 显示名称失败，将使用手机原名称：" + e.getMessage());
@@ -587,21 +592,24 @@ final class BleHidServer {
                     .setTimeout(0)
                     .build();
 
+            // Put the complete local name in the PRIMARY advertisement packet.
+            // This makes the device identifiable even to passive scanners that do not
+            // issue an active scan request and therefore never receive Scan Response data.
+            // Flags (added by Android) + 16-bit HID UUID + 16-byte name fit in the legacy
+            // 31-byte advertisement payload.
             AdvertiseData data = new AdvertiseData.Builder()
                     .addServiceUuid(new ParcelUuid(HID_SERVICE))
-                    .setIncludeTxPowerLevel(false)
-                    .build();
-            // AdvertiseData.Builder on the public Android API exposes the device name and
-            // service UUID but not an Appearance field. The HID service UUID remains advertised.
-            AdvertiseData scanResponse = new AdvertiseData.Builder()
                     .setIncludeDeviceName(true)
+                    .setIncludeTxPowerLevel(false)
                     .build();
 
             advertiseCallback = new AdvertiseCallback() {
                 @Override
                 public void onStartSuccess(AdvertiseSettings settingsInEffect) {
                     advertising = true;
-                    log("BLE HID 广播已启动，名称=" + safeAdapterName() + "，已广播 HID Service UUID=1812");
+                    updateScanIdentityText();
+                    log("BLE HID 广播已启动；主广播包含 Complete Local Name=" + safeAdapterName()
+                            + " 和 HID Service UUID=1812；无需等待 Scan Response。");
                 }
 
                 @Override
@@ -610,7 +618,7 @@ final class BleHidServer {
                     log("BLE HID 广播启动失败：errorCode=" + errorCode + "（请把完整日志发回）");
                 }
             };
-            advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback);
+            advertiser.startAdvertising(settings, data, advertiseCallback);
             dumpLocalServices("启动广播时");
         } catch (SecurityException e) {
             log("BLE 广播权限被拒绝：" + e.getMessage());
@@ -696,6 +704,42 @@ final class BleHidServer {
         if (Build.VERSION.SDK_INT < 31) return true;
         return context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
                 && context.checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void updateScanIdentityText() {
+        String name = safeAdapterName();
+        String addressInfo;
+        try {
+            // BluetoothAdapter.getAddress() is protected by Android's hidden
+            // LOCAL_MAC_ADDRESS permission on modern Android. A regular app may be denied
+            // or receive the masked placeholder. Even a readable adapter MAC is not
+            // guaranteed to equal the BLE advertiser's privacy address.
+            String address = adapter != null ? adapter.getAddress() : null;
+            if (isUsableMac(address)) {
+                addressInfo = "蓝牙适配器硬件地址：" + address
+                        + "（仅供参考；它不保证等于 BLE 广播使用的随机地址）";
+                log("本机蓝牙适配器硬件地址可读：" + address
+                        + "；注意这不保证等于 BLE 广播随机地址。");
+            } else {
+                addressInfo = "BLE 广播地址：Android 返回隐藏值/不可用；普通 APP 无法读取实际广播随机地址。";
+                log("本机 BLE 广播地址不可读取：Android 未向普通应用公开有效 MAC 地址。");
+            }
+        } catch (SecurityException e) {
+            addressInfo = "BLE 广播地址：Android 隐私限制，读取需要系统级 LOCAL_MAC_ADDRESS 权限；普通 APP 无法读取。";
+            log("本机蓝牙地址读取被系统拒绝（预期的隐私限制）：" + e.getMessage());
+        } catch (Exception e) {
+            addressInfo = "BLE 广播地址：当前 Android 系统未提供可读取的地址。";
+            log("读取本机蓝牙地址失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+        scanIdentityText = "扫描识别名称：" + name
+                + "\nHID Service UUID：1812"
+                + "\n" + addressInfo
+                + "\n本版已把完整设备名称放入主广播包；Advertisement Watcher 被动扫描时也应能看到名称。";
+    }
+
+    private boolean isUsableMac(String address) {
+        if (address == null || "02:00:00:00:00:00".equalsIgnoreCase(address)) return false;
+        return address.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}");
     }
 
     private String safeAdapterName() {
