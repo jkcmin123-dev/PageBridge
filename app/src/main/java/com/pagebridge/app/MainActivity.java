@@ -41,9 +41,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        bleHidServer = new BleHidServer(this);
+        bleHidServer = ((PageBridgeApplication) getApplication()).getBleHidServer();
         buildUi();
-        LogStore.add(this, "PageBridge 0.3.6 已启动；使用 Report-only 最小 HID 服务诊断；暂不做按键转发/映射");
+        LogStore.add(this, "PageBridge 0.3.7 已启动；使用 Report-only 最小 HID 服务诊断；暂不做按键转发/映射");
         refreshUi();
     }
 
@@ -63,9 +63,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(refreshRunnable);
-        // Keep the BLE peripheral alive while the Activity is merely sent to the background.
-        // It will be closed when the Activity is finishing normally.
-        if (isFinishing() && bleHidServer != null) bleHidServer.stop();
+        // The BLE server belongs to PageBridgeApplication, not this Activity.
+        // Activity recreation must not orphan or duplicate the GATT server.
         super.onDestroy();
     }
 
@@ -76,7 +75,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(18), dp(16), dp(18), dp(28));
         scroll.addView(root);
 
-        addText(root, "PageBridge 0.3.6", 25, true, 0, 8);
+        addText(root, "PageBridge 0.3.7", 25, true, 0, 8);
         addText(root, "兼容性验证版：输入端捕获 YYYKQ 按键；输出端只提供一个最简 Report-Protocol 键盘输入报告，用于确认主机是否会订阅 CCCD。", 14, false, 0, 14);
 
         addSection(root, "一、输入端：捕获 YYYKQ 按键");
@@ -94,24 +93,28 @@ public class MainActivity extends Activity {
 
         addSection(root, "二、输出端：手机模拟 BLE HID 键盘");
         bleStatus = addText(root, "BLE 键盘状态：尚未启动", 15, true, 0, 6);
-        addButton(root, "③ 启动 BLE HID 键盘（PageBridge 0.3.6）", v -> startBleServer());
-        addButton(root, "④ 停止 BLE HID 键盘", v -> {
+        addButton(root, "③ 启动 BLE HID 键盘（PageBridge 0.3.7）", v -> startBleServer());
+        addButton(root, "④ 打印服务端实际 GATT 服务列表（诊断）", v -> {
+            if (bleHidServer != null) bleHidServer.dumpGattDatabase();
+            refreshUi();
+        });
+        addButton(root, "⑤ 停止 BLE HID 键盘", v -> {
             if (bleHidServer != null) bleHidServer.stop();
             refreshUi();
         });
-        addButton(root, "⑤ 发送测试键：PageDown（翻下一页）", v -> {
+        addButton(root, "⑥ 发送测试键：PageDown（翻下一页）", v -> {
             if (bleHidServer == null || !bleHidServer.sendPageDown()) {
                 toast("未能发送。请先确认 iReader 已连接并订阅 HID 键盘报告。");
             }
         });
-        addText(root, "测试方法：点击启动；启动成功后，手机蓝牙名称可能暂时显示为 PageBridge 0.3.6。然后在 iReader 的蓝牙键盘/设备配对界面搜索并连接 PageBridge 0.3.6。连接后回到本 APP，查看日志中的“绑定状态”。若出现系统配对提示，请在手机或 iReader 上按提示确认。HOGP 需要完成绑定与加密；本版只提供 Report Protocol，不提供 Boot Protocol、Protocol Mode 或 LED 输出。只有看到主机对唯一 Report Input(2A4D) 写入 CCCD=01 00 并出现“通知订阅=开启”，才算完成准备。必要时在 iReader 中断开后重新连接，再点击“发送测试键：PageDown”。如果电纸书翻到下一页，说明手机 BLE HID 输出链路打通。\n\n本版不负责自动连接 iReader，也不保证每台手机都支持 BLE 外设广播；若启动失败，日志会显示具体系统错误。将本 APP 切到后台去 iReader 配对时，不要从最近任务中划掉它。", 13, false, 0, 14);
+        addText(root, "测试方法：点击启动；启动成功后，手机蓝牙名称可能暂时显示为 PageBridge 0.3.7。然后在 iReader 的蓝牙键盘/设备配对界面搜索并连接 PageBridge 0.3.7。连接后回到本 APP，查看日志中的“绑定状态”。若出现系统配对提示，请在手机或 iReader 上按提示确认。HOGP 需要完成绑定与加密；本版只提供 Report Protocol，不提供 Boot Protocol、Protocol Mode 或 LED 输出。只有看到主机对唯一 Report Input(2A4D) 写入 CCCD=01 00 并出现“通知订阅=开启”，才算完成准备。必要时在 iReader 中断开后重新连接，再点击“发送测试键：PageDown”。如果电纸书翻到下一页，说明手机 BLE HID 输出链路打通。\n\n本版不负责自动连接 iReader，也不保证每台手机都支持 BLE 外设广播；若启动失败，日志会显示具体系统错误。将本 APP 切到后台去 iReader 配对时，不要从最近任务中划掉它。", 13, false, 0, 14);
 
         addSection(root, "三、诊断日志（请在测试后复制发回）");
         logView = addText(root, "", 12, false, 0, 8);
         logView.setTextIsSelectable(true);
         addButton(root, "复制全部诊断日志", v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            cm.setPrimaryClip(ClipData.newPlainText("PageBridge 0.3.6 log", LogStore.getLog(this)));
+            cm.setPrimaryClip(ClipData.newPlainText("PageBridge 0.3.7 log", LogStore.getLog(this)));
             toast("日志已复制，可以粘贴到聊天中");
         });
         addButton(root, "清空日志", v -> {
@@ -120,7 +123,7 @@ public class MainActivity extends Activity {
             refreshUi();
         });
 
-        addText(root, "测试范围说明：0.3 是探路版，不包含 0.2.x 的旧 GATT Client 订阅代码，也不包含完整按键映射/后台转发。只有当输入捕获和 BLE HID 输出分别通过实机测试后，才值得合并成下一版。", 12, false, 0, 8);
+        addText(root, "本版特别诊断：BLE Server 管理对象移至 Application 进程级单例，防止 Activity 重建时遗留旧 GATT Server；新增按钮可打印 Android 当前 GATT Server 实际注册的 UUID。期望服务端列表包含 1812、180A、180F。Windows/Explorer 若看到 0BD1 而不是 1812，应复制两端日志供比对。\n\n测试范围说明：0.3 是探路版，不包含 0.2.x 的旧 GATT Client 订阅代码，也不包含完整按键映射/后台转发。只有当输入捕获和 BLE HID 输出分别通过实机测试后，才值得合并成下一版。", 12, false, 0, 8);
         setContentView(scroll);
     }
 
@@ -133,7 +136,7 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (bleHidServer == null) bleHidServer = new BleHidServer(this);
+        if (bleHidServer == null) bleHidServer = ((PageBridgeApplication) getApplication()).getBleHidServer();
         boolean started = bleHidServer.start();
         if (!started) toast("启动未完成，请查看下方诊断日志");
         refreshUi();

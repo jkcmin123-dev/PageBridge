@@ -24,6 +24,7 @@ import android.os.Build;
 import android.os.ParcelUuid;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -83,6 +84,7 @@ final class BleHidServer {
     };
 
     private final Context context;
+    private final String instanceId = Integer.toHexString(System.identityHashCode(this));
     private final BluetoothManager bluetoothManager;
     private BluetoothAdapter adapter;
     private BluetoothLeAdvertiser advertiser;
@@ -103,6 +105,53 @@ final class BleHidServer {
     BleHidServer(Context context) {
         this.context = context.getApplicationContext();
         this.bluetoothManager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+        log("创建 BLE HID 管理器 instanceId=" + instanceId);
+    }
+
+    String getInstanceId() { return instanceId; }
+
+    /** Prints the service database owned by this exact BluetoothGattServer instance. */
+    void dumpGattDatabase() {
+        dumpLocalServices("用户手动请求");
+    }
+
+    private void dumpLocalServices(String reason) {
+        BluetoothGattServer server = gattServer;
+        if (server == null) {
+            log("本地 GATT 数据库检查失败：gattServer=null；reason=" + reason
+                    + "；instanceId=" + instanceId);
+            return;
+        }
+        try {
+            List<BluetoothGattService> services = server.getServices();
+            StringBuilder summary = new StringBuilder();
+            boolean hasHid = false;
+            for (BluetoothGattService service : services) {
+                if (summary.length() > 0) summary.append(" | ");
+                String serviceUuid = service.getUuid().toString();
+                summary.append(serviceUuid).append("[");
+                List<BluetoothGattCharacteristic> characteristics = service.getCharacteristics();
+                for (int i = 0; i < characteristics.size(); i++) {
+                    if (i > 0) summary.append(",");
+                    summary.append(shortUuid(characteristics.get(i).getUuid()));
+                }
+                summary.append("]");
+                if (HID_SERVICE.equals(service.getUuid())) hasHid = true;
+            }
+            log("Android GATT Server 实际服务数据库：reason=" + reason
+                    + "；instanceId=" + instanceId
+                    + "；count=" + services.size()
+                    + "；HID(1812)=" + (hasHid ? "存在" : "缺失")
+                    + "；services=" + summary);
+            if (!hasHid) {
+                log("警告：当前 GATT Server 的 getServices() 未包含标准 HID Service 1812；此实例不能作为 HOGP 键盘提供服务。");
+            }
+        } catch (SecurityException e) {
+            log("读取本地 GATT 服务数据库被系统拒绝：" + e.getMessage());
+        } catch (Exception e) {
+            log("读取本地 GATT 服务数据库异常：" + e.getClass().getSimpleName()
+                    + ": " + e.getMessage());
+        }
     }
 
     private void registerBondStateReceiver() {
@@ -209,6 +258,11 @@ final class BleHidServer {
     int subscriberCount() { return reportSubscribers.size(); }
 
     boolean start() {
+        if (gattServer != null) {
+            log("start() 被重复调用：保留现有 GATT Server，不再创建第二个实例；instanceId=" + instanceId);
+            dumpLocalServices("重复启动保护");
+            return true;
+        }
         if (!hasBluetoothPermissions()) {
             log("缺少 BLUETOOTH_CONNECT / BLUETOOTH_ADVERTISE 权限");
             return false;
@@ -233,7 +287,6 @@ final class BleHidServer {
         }
 
         try {
-            if (gattServer != null) stopInternal(false);
             registerBondStateReceiver();
             oldAdapterName = adapter.getName();
             try {
@@ -244,6 +297,7 @@ final class BleHidServer {
                 log("设置 BLE 显示名称失败，将使用手机原名称：" + e.getMessage());
             }
 
+            log("正在打开 Android BluetoothGattServer；instanceId=" + instanceId);
             gattServer = bluetoothManager.openGattServer(context, gattCallback);
             if (gattServer == null) {
                 log("openGattServer 返回 null");
@@ -258,7 +312,7 @@ final class BleHidServer {
                 stopInternal(false);
                 return false;
             }
-            log("已提交 HID GATT 服务，等待 onServiceAdded；手机将作为 BLE HID 键盘外设");
+            log("已提交 HID GATT 服务，等待 onServiceAdded；手机将作为 BLE HID 键盘外设；instanceId=" + instanceId);
             return true;
         } catch (SecurityException e) {
             log("启动 GATT Server 被系统拒绝：" + e.getMessage());
@@ -345,12 +399,18 @@ final class BleHidServer {
     private final BluetoothGattServerCallback gattCallback = new BluetoothGattServerCallback() {
         @Override
         public void onServiceAdded(int status, BluetoothGattService service) {
+            if (gattServer == null) {
+                log("收到迟到的 onServiceAdded 回调，但 GATT Server 已关闭；忽略。instanceId=" + instanceId);
+                return;
+            }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 log("GATT 服务添加失败：status=" + status + " uuid=" + service.getUuid());
                 stopInternal(false);
                 return;
             }
-            log("GATT 服务已添加：" + service.getUuid());
+            log("GATT 服务添加回调：status=" + status + "；uuid=" + service.getUuid()
+                    + "；instanceId=" + instanceId);
+            dumpLocalServices("onServiceAdded " + shortUuid(service.getUuid()));
             // Android registers GATT services asynchronously. Queue them one by one.
             if (HID_SERVICE.equals(service.getUuid())) {
                 addNextService(disService);
@@ -367,7 +427,9 @@ final class BleHidServer {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connectedDevices.put(id, device);
                 stopAdvertisingForConnection();
-                log("BLE HID 主机已连接，status=" + status + "；设备=" + safeDeviceName(device));
+                log("BLE HID 主机已连接，status=" + status + "；设备=" + safeDeviceName(device)
+                        + "；instanceId=" + instanceId);
+                dumpLocalServices("主机连接");
                 requestBondIfNeeded(device);
                 log("等待主机完成安全配对、发现 HID 服务并订阅键盘报告");
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -549,6 +611,7 @@ final class BleHidServer {
                 }
             };
             advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback);
+            dumpLocalServices("启动广播时");
         } catch (SecurityException e) {
             log("BLE 广播权限被拒绝：" + e.getMessage());
         } catch (Exception e) {
@@ -619,7 +682,7 @@ final class BleHidServer {
         bondTrackedDevices.clear();
         unregisterBondStateReceiver();
         restoreAdapterName();
-        if (writeLog) log("BLE HID GATT Server 与广播已停止");
+        if (writeLog) log("BLE HID GATT Server 与广播已停止；instanceId=" + instanceId);
     }
 
     private void restoreAdapterName() {

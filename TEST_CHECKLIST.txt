@@ -1,14 +1,12 @@
-PageBridge 0.3.6 测试清单
-
-[ ] Windows 删除旧的 PageBridge 配对记录
-[ ] 手机安装并启动 0.3.6 BLE HID Server
-[ ] Windows 配对并连接 PageBridge 0.3.6
-[ ] 日志出现 PnP ID=01 A2 FC 42 50 36 00
-[ ] 日志出现 parent=2A4D, value=01 00
-[ ] 日志出现唯一 Report Input 通知订阅=开启
-[ ] Windows 页面响应 PageDown
-[ ] 同时按 YYYKQ，仍能看到 KEY EVENT
-[ ] Windows 删除旧配对
-[ ] iReader 删除旧 PageBridge 配对记录
-[ ] iReader 配对、连接并订阅 2A4D CCCD
-[ ] iReader 响应 PageDown
+PageBridge 0.3.7 测试清单
+[ ] GitHub Actions 构建成功
+[ ] 安装并启用无障碍服务
+[ ] YYYKQ 连接成功，KEY EVENT 正常
+[ ] 启动 BLE HID Server
+[ ] onServiceAdded 回调依次出现 1812 / 180A / 180F
+[ ] 本机 getServices() 日志显示 HID(1812)=存在
+[ ] Windows Bluetooth LE Explorer 远端服务列表显示 1812
+[ ] Windows 读取 Report Map 和 Report Reference
+[ ] Windows 向 2A4D 的 CCCD 写入 01 00
+[ ] PageDown 测试键成功
+[ ] iReader 重复测试成功

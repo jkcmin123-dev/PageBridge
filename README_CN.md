@@ -1,52 +1,47 @@
-# PageBridge 0.3.6（BLE HOGP PnP ID 修正版）
+# PageBridge 0.3.7（GATT Server 生命周期与服务数据库诊断版）
 
-## 本版目的
+## 为什么制作本版
 
-0.4.1 已证明 Android 原生经典蓝牙 HID Device 可以向 iReader 发送 PageDown，但注册该 API 时 Android 会禁用 HID Host 服务，导致 YYYKQ 输入端停止产生按键事件。因此最终方案回到 BLE HOGP GATT Server：它不会调用 `BluetoothHidDevice.registerApp()`，目标是在手机继续接收 YYYKQ 按键的同时，向 iReader 提供 BLE 键盘。
+0.3.6 的 Bluetooth LE Explorer 结果显示：远端 GATT 数据库中出现了 `1800`、`1801`、`180A`、`180F`，以及一个源码未定义的 `0BD1`，却没有看到标准 HID Service `1812`。但 0.3.6 的源码确实尝试注册 `1812`，并在 `onServiceAdded` 回调中记录了服务添加。
 
-本版只针对 0.3.5 中发现的一个确定问题进行修正：PnP ID 的 Vendor ID 原来是 `0xFFFF`。现在改为测试身份：
+重新检查 0.3.6 源码后发现，`MainActivity.onCreate()` 每次都创建新的 `BleHidServer`，而 Activity 因系统重建时 `onDestroy()` 不会停止 BLE Server。这可能让旧 GATT Server 在失去 Activity 引用后继续运行，新 Activity 又创建另一个管理器/Server，造成多实例和远端看到的服务数据库不一致。
 
-- Vendor ID Source：`0x01`（Bluetooth SIG）
-- Vendor ID：`0xFCA2`（Meizu Technology Company Identifier，按小端返回 `A2 FC`）
-- Product ID：`0x5042`（PageBridge 本地诊断产品号）
-- Product Version：`0x0036`（BCD 0.3.6）
+**本版不改 HID Report Map、PnP ID、CCCD 权限或 GAP Appearance。** 只修复服务管理对象的生命周期，并增加服务数据库诊断，先验证 HID Service 1812 是否真实存在于当前 Android GATT Server 和远端看到的 GATT 数据库中。
 
-**注意：这是用于当前魅族手机上的互操作诊断身份，不是可对外发布的正式 Meizu 产品 ID。若将来商业发布，应使用开发者/产品实际拥有的正式 Vendor ID 和产品编号。**
+## 本版改动
 
-HOGP 要求 HID Device 提供 HID Service、Battery Service、Device Information Service，并要求 Report Host 发现 DIS 的 PnP ID；本版保留 0.3.5 的 Report-only 键盘服务与其他属性，只修正 PnP ID，并在日志中打印主机实际读到的七字节值。
+1. 新增 `PageBridgeApplication`，在 Application 进程中保存唯一 `BleHidServer` 实例。
+2. `MainActivity` 重建时复用同一实例；Activity `onDestroy()` 不再遗弃仍在运行的 GATT Server。
+3. 防止对同一个管理器重复调用 `start()` 时关闭并创建新的 GATT Server。
+4. 每次 `onServiceAdded` 后调用 Android `BluetoothGattServer.getServices()`，记录服务 UUID、服务内特征 UUID、服务数量以及 `1812` 是否存在。
+5. 主机连接时和启动广播时再次记录服务数据库。
+6. 增加按钮“打印服务端实际 GATT 服务列表（诊断）”，方便手动获取服务端快照。
+7. 为每个 BLE 管理对象增加 `instanceId`，检查 Activity 重建前后是否保持唯一实例。
 
 ## 编译
 
-1. 解压 `PageBridge-0.3.6-source.zip`。
-2. 将 `PageBridge-0.3.6` 文件夹中的全部内容上传到原 GitHub 仓库根目录并覆盖旧文件。
-3. 保留 `.github/workflows/build-apk.yml`；如网页上传遗漏隐藏目录，按 `GITHUB_ACTIONS_WORKFLOW.txt` 手动建立工作流。
-4. 在 GitHub Actions 运行 `Build PageBridge 0.3 APK`，下载 Artifact `PageBridge-0.3.6-debug`。
-5. 安装 APK。本版 versionCode=11，高于 0.4.1 的 versionCode=10，通常可以直接覆盖安装；若签名冲突，先卸载旧版 PageBridge。安装后只启动本版 BLE HID 服务，确保旧版经典 HID 注册已结束。
+1. 解压 `PageBridge-0.3.7-source.zip`。
+2. 将 `PageBridge-0.3.7` 文件夹内全部内容上传到原 GitHub 仓库根目录并覆盖旧文件。
+3. 保留 `.github/workflows/build-apk.yml`；若 GitHub 网页漏掉隐藏目录，按 `GITHUB_ACTIONS_WORKFLOW.txt` 补建。
+4. 在 Actions 中运行 `Build PageBridge 0.3.7 APK`。
+5. 下载 Artifact `PageBridge-0.3.7-debug`。
 
-## 本轮测试顺序
+本版 `versionCode=12`、`versionName=0.3.7`。若签名冲突，先卸载旧版；安装后重新启用无障碍服务。
 
-### A. Windows 11 对照测试
+## 测试步骤
 
-1. 在 Windows 蓝牙设置中删除旧的 PageBridge 0.3.x 配对记录。
-2. 在手机启动 PageBridge 0.3.6 的 BLE HID 键盘。保持 APP 前台。
-3. 在 Windows 重新搜索、配对并连接 PageBridge 0.3.6。
-4. 查看手机日志中是否出现 `PnP ID=01 A2 FC 42 50 36 00`。
-5. 最关键的是是否出现 `收到描述符写入请求`，且 `parent=2A4D`、`value=01 00`，随后 `通知订阅=开启`。
-6. 若订阅成功，点击 PageDown，确认 Windows 页面翻页。
+1. 安装 0.3.7，打开 APP，确认 YYYKQ 仍连接，按键能产生 `KEY EVENT`。
+2. 点击启动 BLE HID 键盘。
+3. 等待 GATT 服务注册完成。日志应出现三条服务添加回调：`1812`、`180A`、`180F`。
+4. 点击新按钮“打印服务端实际 GATT 服务列表（诊断）”。
+5. 重点检查日志：`Android GATT Server 实际服务数据库`，预期至少包含 `1812`、`180A`、`180F`，并显示 `HID(1812)=存在`。
+6. 在 Windows 使用 Bluetooth LE Explorer 连接 PageBridge，检查远端服务表。预期应包含 `1812`，而不是只看到 `0BD1`。
+7. 若本机 `getServices()` 显示 1812 存在，但 Bluetooth LE Explorer 仍然显示 0BD1 而无 1812，请同时提供两边完整结果。这时应检查 Android/Flyme GATT 数据库与客户端缓存/服务发现，而不是再改 Report Map。
+8. 只有 Windows 远端服务表明确显示 1812 后，再看它是否读取 2A4B、2A4D 并写入 CCCD `01 00`。随后才测试 PageDown 和 iReader。
 
-### B. 同时验证 YYYKQ 输入端
+## 对 0BD1 与 Appearance 的说明
 
-在 BLE HID Server 和 Windows 连接期间，按 YYYKQ 的实体按键。日志应继续出现 `KEY EVENT` 且设备为 `YYYKQ Keyboard`。这是本路线相对 0.4.x 的关键优势。
+- `0BD1` 不是 PageBridge 0.3.6 源码中定义的服务 UUID，也不是 Bluetooth SIG 标准 HID Service。仅凭该结果无法确认它来自 Android OEM、缓存还是其他服务端实例；不要把它当成 HID 服务。
+- `Appearance (2A01)=00 00` 表示 Android GAP 服务报告 Unknown Appearance。键盘 Appearance 为 `0x03C1`，但本版暂不修改系统 GAP Appearance，因为 Android 公共 `AdvertiseData.Builder` 没有公开的 Appearance setter；而且本轮更优先解决 HID Service 1812 在远端服务表中缺失的问题。
 
-### C. iReader 实机测试
-
-Windows 成功后，在 Windows 删除 PageBridge 0.3.6 配对；在 iReader 删除旧 PageBridge 配对记录，再用 iReader 搜索、配对并连接 PageBridge 0.3.6。重点看 `CCCD` 是否写入 `01 00`。成功订阅后发送 PageDown。
-
-## 日志判断
-
-- `PnP ID=01 A2 FC 42 50 36 00`：主机读到本版修正后的身份值。
-- `parent=2A4D，value=01 00`：主机启用了唯一键盘输入报告的通知。
-- `主机对唯一 Report Input(2A4D) 的通知订阅=开启`：输出报告通道就绪。
-- 若主机读了 PnP ID 但仍不写 CCCD，请复制完整日志；不要再猜测或手动改蓝牙权限。
-
-本版仍然只是技术验证，不包含按键自动转发或映射。当前环境没有 Android SDK，源码尚未在这里编译 APK，最终以 GitHub Actions 构建结果为准。
+本版仍然只是技术验证，不包含自动按键转发/映射。当前构建环境没有 Android SDK，因此源码包完成结构检查后，仍需通过 GitHub Actions 实际编译验证。

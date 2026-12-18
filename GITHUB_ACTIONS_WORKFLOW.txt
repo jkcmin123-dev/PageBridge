@@ -1,48 +1,10 @@
-GitHub 网页上传说明（PageBridge 0.3.6）
+GitHub Actions 构建说明（PageBridge 0.3.7）
 
-1. 解压 PageBridge-0.3.6-source.zip。
-2. 将 PageBridge-0.3.6 文件夹中的所有内容上传到 GitHub 仓库根目录，覆盖同名文件。
-3. 确认 .github/workflows/build-apk.yml 已存在。若网页上传遗漏隐藏目录，可通过 Add file → Create new file 创建 .github/workflows/build-apk.yml，并粘贴下面内容。
-4. 打开 Actions，运行 Build PageBridge 0.3 APK。
-5. 成功后下载 Artifact：PageBridge-0.3.6-debug。
-
---- 以下为 build-apk.yml 内容 ---
-
-name: Build PageBridge 0.3 APK
-
-on:
-  push:
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'platforms;android-35 build-tools;35.0.0'
-
-      - name: Build debug APK
-        run: gradle assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: PageBridge-0.3.6-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+1. 将 PageBridge-0.3.7 文件夹内所有内容上传到 GitHub 仓库根目录。
+2. 确认隐藏目录 .github/workflows/build-apk.yml 已上传。
+3. 若网页没有上传隐藏目录，在 GitHub 选择 Add file > Create new file。
+4. 文件名填写：.github/workflows/build-apk.yml
+5. 内容可从源码包同路径的工作流文件复制。
+6. 打开 Actions，选择 Build PageBridge 0.3.7 APK，点击 Run workflow。
+7. 构建成功后，在运行记录底部下载 Artifact：PageBridge-0.3.7-debug。
+8. 解压 Artifact 得到 app-debug.apk 并安装。

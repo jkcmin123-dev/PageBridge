@@ -12,8 +12,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
 
     <application
+        android:name=".PageBridgeApplication"
         android:allowBackup="false"
-        android:label="PageBridge 0.3.6"
+        android:label="PageBridge 0.3.7"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
