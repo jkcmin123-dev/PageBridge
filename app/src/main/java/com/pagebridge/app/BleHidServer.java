@@ -15,24 +15,29 @@ import android.bluetooth.le.AdvertiseCallback;
 import android.bluetooth.le.AdvertiseData;
 import android.bluetooth.le.AdvertiseSettings;
 import android.bluetooth.le.BluetoothLeAdvertiser;
-import android.content.Context;
 import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelUuid;
+import android.view.KeyEvent;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListSet;
 
 /**
- * Minimal BLE HID keyboard peripheral for PageBridge 0.3 diagnostics.
- * This intentionally implements the GATT server role; it never connects as a GATT client.
+ * Full compatibility BLE HID keyboard for PageBridge 0.3.9.
+ * Exposes both Report Protocol and Boot Protocol, plus the Scan Parameters Service.
  */
 final class BleHidServer {
     private static final UUID HID_SERVICE = uuid16(0x1812);
@@ -40,53 +45,72 @@ final class BleHidServer {
     private static final UUID REPORT_MAP = uuid16(0x2A4B);
     private static final UUID HID_CONTROL_POINT = uuid16(0x2A4C);
     private static final UUID REPORT = uuid16(0x2A4D);
+    private static final UUID PROTOCOL_MODE = uuid16(0x2A4E);
+    private static final UUID BOOT_KEYBOARD_INPUT = uuid16(0x2A22);
+    private static final UUID BOOT_KEYBOARD_OUTPUT = uuid16(0x2A32);
     private static final UUID REPORT_REFERENCE = uuid16(0x2908);
     private static final UUID CCCD = uuid16(0x2902);
+
     private static final UUID DEVICE_INFORMATION = uuid16(0x180A);
     private static final UUID PNP_ID = uuid16(0x2A50);
     private static final UUID BATTERY_SERVICE = uuid16(0x180F);
     private static final UUID BATTERY_LEVEL = uuid16(0x2A19);
-    private static final String BROADCAST_NAME = "PageBridge 0.3.8";
+    private static final UUID SCAN_PARAMETERS_SERVICE = uuid16(0x1813);
+    private static final UUID SCAN_INTERVAL_WINDOW = uuid16(0x2A4F);
+    private static final UUID SCAN_REFRESH = uuid16(0x2A31);
 
+    private static final String BROADCAST_NAME = "PageBridge 0.3.9";
     private static final byte[] HID_INFO_VALUE = new byte[]{0x11, 0x01, 0x00, 0x02};
-    // Diagnostic identity for this Meizu-hosted virtual HID device.
-    // Vendor ID Source=Bluetooth SIG (0x01), Vendor ID=Meizu Company Identifier 0xFCA2
-    // (little-endian A2 FC), Product ID=0x5042 (local PageBridge test ID),
-    // Product Version=0x0036 (BCD 0.3.6). Test identity only; do not ship as a
-    // commercial Meizu product identity without an officially assigned product ID.
-    private static final byte[] PNP_ID_VALUE = new byte[]{0x01, (byte) 0xA2, (byte) 0xFC, 0x42, 0x50, 0x36, 0x00};
-    // Minimal Report-Protocol keyboard descriptor: one 8-byte input report (Report ID 1).
-    // No Boot Protocol characteristics and no LED output report in this compatibility probe.
+    // PnP ID: Bluetooth SIG Company Identifier source, Meizu company identifier FCA2,
+    // local test Product ID 5042, Product Version 0039. Diagnostic identity only.
+    private static final byte[] PNP_ID_VALUE = new byte[]{0x01, (byte) 0xA2, (byte) 0xFC,
+            0x42, 0x50, 0x39, 0x00};
+
+    // One keyboard application collection. Report ID 1 has an 8-byte Input report
+    // (modifiers + reserved + six key slots) and a 1-byte LED Output report.
     private static final byte[] REPORT_MAP_VALUE = new byte[]{
-            0x05, 0x01,       // Usage Page (Generic Desktop)
-            0x09, 0x06,       // Usage (Keyboard)
-            (byte) 0xA1, 0x01,// Collection (Application)
-            (byte) 0x85, 0x01,//   Report ID (1)
-            0x05, 0x07,       //   Usage Page (Keyboard/Keypad)
-            0x19, (byte) 0xE0,//   Usage Minimum (Left Control)
-            0x29, (byte) 0xE7,//   Usage Maximum (Right GUI)
-            0x15, 0x00,       //   Logical Minimum (0)
-            0x25, 0x01,       //   Logical Maximum (1)
-            0x75, 0x01,       //   Report Size (1)
-            (byte) 0x95, 0x08,//   Report Count (8)
-            (byte) 0x81, 0x02,//   Input (Data, Variable, Absolute): modifiers
-            (byte) 0x95, 0x01,//   Report Count (1)
-            0x75, 0x08,       //   Report Size (8)
-            (byte) 0x81, 0x01,//   Input (Constant): reserved byte
-            (byte) 0x95, 0x06,//   Report Count (6)
-            0x75, 0x08,       //   Report Size (8)
-            0x15, 0x00,       //   Logical Minimum (0)
-            0x25, 0x65,       //   Logical Maximum (101)
-            0x05, 0x07,       //   Usage Page (Keyboard/Keypad)
-            0x19, 0x00,       //   Usage Minimum (0)
-            0x29, 0x65,       //   Usage Maximum (101)
-            (byte) 0x81, 0x00,//   Input (Data, Array, Absolute): six keys
-            (byte) 0xC0        // End Collection
+            0x05, 0x01,             // Usage Page (Generic Desktop)
+            0x09, 0x06,             // Usage (Keyboard)
+            (byte) 0xA1, 0x01,      // Collection (Application)
+            (byte) 0x85, 0x01,      //   Report ID (1)
+            0x05, 0x07,             //   Usage Page (Keyboard/Keypad)
+            0x19, (byte) 0xE0,      //   Usage Minimum (Left Control)
+            0x29, (byte) 0xE7,      //   Usage Maximum (Right GUI)
+            0x15, 0x00,             //   Logical Minimum (0)
+            0x25, 0x01,             //   Logical Maximum (1)
+            0x75, 0x01,             //   Report Size (1)
+            (byte) 0x95, 0x08,      //   Report Count (8)
+            (byte) 0x81, 0x02,      //   Input (Data, Variable, Absolute): modifiers
+            (byte) 0x95, 0x01,      //   Report Count (1)
+            0x75, 0x08,             //   Report Size (8)
+            (byte) 0x81, 0x01,      //   Input (Constant): reserved byte
+            (byte) 0x95, 0x06,      //   Report Count (6)
+            0x75, 0x08,             //   Report Size (8)
+            0x15, 0x00,             //   Logical Minimum (0)
+            0x25, 0x65,             //   Logical Maximum (101)
+            0x05, 0x07,             //   Usage Page (Keyboard/Keypad)
+            0x19, 0x00,             //   Usage Minimum (0)
+            0x29, 0x65,             //   Usage Maximum (101)
+            (byte) 0x81, 0x00,      //   Input (Data, Array, Absolute): six keys
+            0x05, 0x08,             //   Usage Page (LEDs)
+            0x19, 0x01,             //   Usage Minimum (Num Lock)
+            0x29, 0x05,             //   Usage Maximum (Kana)
+            0x15, 0x00,             //   Logical Minimum (0)
+            0x25, 0x01,             //   Logical Maximum (1)
+            0x75, 0x01,             //   Report Size (1)
+            (byte) 0x95, 0x05,      //   Report Count (5)
+            (byte) 0x91, 0x02,      //   Output (Data, Variable, Absolute): LED states
+            (byte) 0x95, 0x01,      //   Report Count (1)
+            0x75, 0x03,             //   Report Size (3)
+            (byte) 0x91, 0x01,      //   Output (Constant): padding
+            (byte) 0xC0             // End Collection
     };
 
     private final Context context;
     private final String instanceId = Integer.toHexString(System.identityHashCode(this));
     private final BluetoothManager bluetoothManager;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
     private BluetoothAdapter adapter;
     private BluetoothLeAdvertiser advertiser;
     private BluetoothGattServer gattServer;
@@ -94,175 +118,109 @@ final class BleHidServer {
     private String oldAdapterName;
     private boolean nameChanged;
     private volatile boolean advertising;
-    private BluetoothGattCharacteristic reportCharacteristic;
-    private BluetoothGattDescriptor reportCccd;
+    private volatile boolean forwardingEnabled;
     private volatile String scanIdentityText = "扫描识别信息：BLE HID 尚未启动。";
+
+    private BluetoothGattService hidService;
+    private BluetoothGattService disService;
+    private BluetoothGattService batteryService;
+    private BluetoothGattService scanParametersService;
+
+    private BluetoothGattCharacteristic reportInputCharacteristic;
+    private BluetoothGattCharacteristic reportOutputCharacteristic;
+    private BluetoothGattCharacteristic bootInputCharacteristic;
+    private BluetoothGattCharacteristic bootOutputCharacteristic;
+    private BluetoothGattCharacteristic protocolModeCharacteristic;
+    private BluetoothGattCharacteristic scanIntervalWindowCharacteristic;
+    private BluetoothGattCharacteristic scanRefreshCharacteristic;
 
     private final Map<String, BluetoothDevice> connectedDevices = new ConcurrentHashMap<>();
     private final Set<String> reportSubscribers = ConcurrentHashMap.newKeySet();
+    private final Set<String> bootSubscribers = ConcurrentHashMap.newKeySet();
+    private final Set<String> scanRefreshSubscribers = ConcurrentHashMap.newKeySet();
     private final Set<String> bondTrackedDevices = ConcurrentHashMap.newKeySet();
+    private final Map<String, Integer> protocolModes = new ConcurrentHashMap<>();
+    private final Set<String> suspendedDevices = ConcurrentHashMap.newKeySet();
+    private final Set<Integer> pressedUsages = new ConcurrentSkipListSet<>();
+
     private BroadcastReceiver bondStateReceiver;
     private boolean bondReceiverRegistered;
 
     BleHidServer(Context context) {
         this.context = context.getApplicationContext();
-        this.bluetoothManager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
-        log("创建 BLE HID 管理器 instanceId=" + instanceId);
+        this.bluetoothManager = (BluetoothManager) this.context.getSystemService(Context.BLUETOOTH_SERVICE);
+        log("创建完整 HOGP HID 管理器 instanceId=" + instanceId);
     }
 
     String getInstanceId() { return instanceId; }
-
-    /** Prints the service database owned by this exact BluetoothGattServer instance. */
-    void dumpGattDatabase() {
-        dumpLocalServices("用户手动请求");
-    }
-
-    private void dumpLocalServices(String reason) {
-        BluetoothGattServer server = gattServer;
-        if (server == null) {
-            log("本地 GATT 数据库检查失败：gattServer=null；reason=" + reason
-                    + "；instanceId=" + instanceId);
-            return;
+    boolean isForwardingEnabled() { return forwardingEnabled; }
+    void setForwardingEnabled(boolean enabled) {
+        forwardingEnabled = enabled;
+        if (!enabled) {
+            pressedUsages.clear();
+            // Send an all-keys-released report so the reader cannot retain a stuck key.
+            sendCurrentKeyboardReport("关闭自动转发：释放全部按键");
         }
-        try {
-            List<BluetoothGattService> services = server.getServices();
-            StringBuilder summary = new StringBuilder();
-            boolean hasHid = false;
-            for (BluetoothGattService service : services) {
-                if (summary.length() > 0) summary.append(" | ");
-                String serviceUuid = service.getUuid().toString();
-                summary.append(serviceUuid).append("[");
-                List<BluetoothGattCharacteristic> characteristics = service.getCharacteristics();
-                for (int i = 0; i < characteristics.size(); i++) {
-                    if (i > 0) summary.append(",");
-                    summary.append(shortUuid(characteristics.get(i).getUuid()));
-                }
-                summary.append("]");
-                if (HID_SERVICE.equals(service.getUuid())) hasHid = true;
-            }
-            log("Android GATT Server 实际服务数据库：reason=" + reason
-                    + "；instanceId=" + instanceId
-                    + "；count=" + services.size()
-                    + "；HID(1812)=" + (hasHid ? "存在" : "缺失")
-                    + "；services=" + summary);
-            if (!hasHid) {
-                log("警告：当前 GATT Server 的 getServices() 未包含标准 HID Service 1812；此实例不能作为 HOGP 键盘提供服务。");
-            }
-        } catch (SecurityException e) {
-            log("读取本地 GATT 服务数据库被系统拒绝：" + e.getMessage());
-        } catch (Exception e) {
-            log("读取本地 GATT 服务数据库异常：" + e.getClass().getSimpleName()
-                    + ": " + e.getMessage());
-        }
-    }
-
-    private void registerBondStateReceiver() {
-        if (bondReceiverRegistered) return;
-        bondStateReceiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context receiverContext, Intent intent) {
-                if (!BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(intent.getAction())) return;
-                BluetoothDevice device;
-                if (Build.VERSION.SDK_INT >= 33) {
-                    device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
-                } else {
-                    //noinspection deprecation
-                    device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-                }
-                if (device == null) return;
-                String id = safeAddress(device);
-                if (!bondTrackedDevices.contains(id)) return;
-                int previous = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE,
-                        BluetoothDevice.BOND_NONE);
-                int current = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,
-                        BluetoothDevice.BOND_NONE);
-                log("配对状态变化：" + safeDeviceName(device) + "，"
-                        + bondStateName(previous) + " -> " + bondStateName(current));
-                if (current == BluetoothDevice.BOND_BONDED) {
-                    log("iReader 已完成蓝牙绑定。若尚未出现 HID 特征读取/CCCD 订阅，请在 iReader 中断开 PageBridge 后重新连接。");
-                } else if (current == BluetoothDevice.BOND_NONE
-                        && previous == BluetoothDevice.BOND_BONDING) {
-                    log("蓝牙绑定未完成或被拒绝；请检查手机/iReader 是否出现配对确认提示。");
-                }
-            }
-        };
-        IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
-        try {
-            if (Build.VERSION.SDK_INT >= 33) {
-                context.registerReceiver(bondStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-            } else {
-                context.registerReceiver(bondStateReceiver, filter);
-            }
-            bondReceiverRegistered = true;
-        } catch (Exception e) {
-            log("注册蓝牙配对状态监听失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
-        }
-    }
-
-    private void unregisterBondStateReceiver() {
-        if (!bondReceiverRegistered || bondStateReceiver == null) return;
-        try {
-            context.unregisterReceiver(bondStateReceiver);
-        } catch (Exception ignored) { }
-        bondReceiverRegistered = false;
-        bondStateReceiver = null;
-    }
-
-    private String bondStateName(int state) {
-        if (state == BluetoothDevice.BOND_BONDED) return "BOND_BONDED(已绑定)";
-        if (state == BluetoothDevice.BOND_BONDING) return "BOND_BONDING(绑定中)";
-        if (state == BluetoothDevice.BOND_NONE) return "BOND_NONE(未绑定)";
-        return "UNKNOWN(" + state + ")";
-    }
-
-    private String safeDeviceName(BluetoothDevice device) {
-        try {
-            String name = device != null ? device.getName() : null;
-            return name != null && !name.isEmpty() ? name : "未命名设备";
-        } catch (Exception e) {
-            return "设备名称不可读";
-        }
-    }
-
-    private void requestBondIfNeeded(BluetoothDevice device) {
-        if (device == null) return;
-        String id = safeAddress(device);
-        bondTrackedDevices.add(id);
-        try {
-            int state = device.getBondState();
-            log("连接设备=" + safeDeviceName(device) + "；当前绑定状态=" + bondStateName(state));
-            if (state == BluetoothDevice.BOND_NONE) {
-                log("HOGP 的 HID 特征需要加密链路；设备尚未绑定，正在请求 Android 启动蓝牙配对流程。");
-                boolean requested = device.createBond();
-                log("createBond() 请求结果=" + requested + "；若手机或 iReader 出现确认提示，请允许配对。");
-                if (!requested) {
-                    log("系统未能立即启动配对。请在 iReader 的蓝牙列表中删除 PageBridge，再重新搜索连接；同时检查手机是否弹出配对提示。");
-                }
-            } else if (state == BluetoothDevice.BOND_BONDING) {
-                log("设备正在进行蓝牙绑定，等待系统完成配对。");
-            } else {
-                log("设备已绑定；接下来应建立加密链路并读取 HID 特征。");
-            }
-        } catch (SecurityException e) {
-            log("读取/请求蓝牙绑定状态被系统拒绝：" + e.getMessage());
-        } catch (Exception e) {
-            log("请求蓝牙绑定时异常：" + e.getClass().getSimpleName() + ": " + e.getMessage());
-        }
-    }
-
-    private static UUID uuid16(int shortUuid) {
-        return UUID.fromString(String.format(java.util.Locale.US,
-                "0000%04X-0000-1000-8000-00805F9B34FB", shortUuid));
+        log("YYYKQ 按键自动转发=" + (enabled ? "开启" : "关闭"));
     }
 
     boolean isAdvertising() { return advertising; }
     String getScanIdentityText() { return scanIdentityText; }
     int connectedCount() { return connectedDevices.size(); }
-    int subscriberCount() { return reportSubscribers.size(); }
+    int subscriberCount() {
+        Set<String> all = ConcurrentHashMap.newKeySet();
+        all.addAll(reportSubscribers);
+        all.addAll(bootSubscribers);
+        return all.size();
+    }
+    int activeSubscriberCount() {
+        int count = 0;
+        for (String id : connectedDevices.keySet()) {
+            if (suspendedDevices.contains(id)) continue;
+            int mode = protocolModes.getOrDefault(id, 1);
+            if (mode == 0 && bootSubscribers.contains(id)) count++;
+            else if (mode == 1 && reportSubscribers.contains(id)) count++;
+        }
+        return count;
+    }
+    int reportSubscriberCount() { return reportSubscribers.size(); }
+    int bootSubscriberCount() { return bootSubscribers.size(); }
+
+    void dumpGattDatabase() { dumpLocalServices("用户手动请求"); }
+
+    private void dumpLocalServices(String reason) {
+        BluetoothGattServer server = gattServer;
+        if (server == null) {
+            log("本地 GATT 数据库检查失败：gattServer=null；reason=" + reason + "；instanceId=" + instanceId);
+            return;
+        }
+        try {
+            List<BluetoothGattService> services = server.getServices();
+            StringBuilder summary = new StringBuilder();
+            for (BluetoothGattService service : services) {
+                if (summary.length() > 0) summary.append(" | ");
+                summary.append(service.getUuid()).append("[");
+                List<BluetoothGattCharacteristic> chars = service.getCharacteristics();
+                for (int i = 0; i < chars.size(); i++) {
+                    if (i > 0) summary.append(",");
+                    BluetoothGattCharacteristic c = chars.get(i);
+                    summary.append(shortUuid(c.getUuid())).append("/p=").append(c.getProperties());
+                    for (BluetoothGattDescriptor d : c.getDescriptors()) {
+                        summary.append("/d=").append(shortUuid(d.getUuid()));
+                    }
+                }
+                summary.append("]");
+            }
+            log("本地 GATT 数据库：reason=" + reason + "；instanceId=" + instanceId
+                    + "；count=" + services.size() + "；services=" + summary);
+        } catch (Exception e) {
+            log("读取本地 GATT 服务数据库失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
 
     boolean start() {
         if (gattServer != null) {
-            log("start() 被重复调用：保留现有 GATT Server，不再创建第二个实例；instanceId=" + instanceId);
+            log("BLE HID 已启动；复用当前 GATT Server instanceId=" + instanceId);
             dumpLocalServices("重复启动保护");
             return true;
         }
@@ -283,10 +241,9 @@ final class BleHidServer {
             log("此手机未声明支持 Bluetooth LE");
             return false;
         }
-        updateScanIdentityText();
         advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) {
-            log("BluetoothLeAdvertiser 为 null：手机/系统可能不支持 BLE 外设广播");
+            log("BluetoothLeAdvertiser=null；系统未提供 BLE 外设广播能力");
             return false;
         }
 
@@ -295,12 +252,12 @@ final class BleHidServer {
             oldAdapterName = adapter.getName();
             try {
                 nameChanged = adapter.setName(BROADCAST_NAME);
-                if (!nameChanged) log("系统未接受蓝牙名称修改，将继续使用原名称进行广播");
-                updateScanIdentityText();
+                if (!nameChanged) log("系统未接受蓝牙名称修改；继续使用现有名称。");
             } catch (SecurityException e) {
                 nameChanged = false;
-                log("设置 BLE 显示名称失败，将使用手机原名称：" + e.getMessage());
+                log("设置蓝牙名称失败：" + e.getMessage());
             }
+            updateScanIdentityText();
 
             log("正在打开 Android BluetoothGattServer；instanceId=" + instanceId);
             gattServer = bluetoothManager.openGattServer(context, gattCallback);
@@ -310,29 +267,25 @@ final class BleHidServer {
                 restoreAdapterName();
                 return false;
             }
+
             buildServices();
-            boolean accepted = gattServer.addService(hidService);
-            if (!accepted) {
-                log("添加 HID Service 失败（addService=false）");
+            if (!gattServer.addService(hidService)) {
+                log("提交 HID Service(1812) 失败：addService=false");
                 stopInternal(false);
                 return false;
             }
-            log("已提交 HID GATT 服务，等待 onServiceAdded；手机将作为 BLE HID 键盘外设；instanceId=" + instanceId);
+            log("HID Service(1812) 已提交；后续服务将等待 onServiceAdded 后依次注册。instanceId=" + instanceId);
             return true;
         } catch (SecurityException e) {
             log("启动 GATT Server 被系统拒绝：" + e.getMessage());
             stopInternal(false);
             return false;
         } catch (Exception e) {
-            log("启动 BLE 键盘时异常：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+            log("启动 BLE HID 异常：" + e.getClass().getSimpleName() + ": " + e.getMessage());
             stopInternal(false);
             return false;
         }
     }
-
-    private BluetoothGattService hidService;
-    private BluetoothGattService disService;
-    private BluetoothGattService batteryGattService;
 
     private void buildServices() {
         hidService = new BluetoothGattService(HID_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
@@ -345,45 +298,72 @@ final class BleHidServer {
                 BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED, REPORT_MAP_VALUE);
         BluetoothGattCharacteristic controlPoint = characteristic(HID_CONTROL_POINT,
                 BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
-                BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED, new byte[]{0x00});
+                BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED, new byte[]{0x01});
+        protocolModeCharacteristic = characteristic(PROTOCOL_MODE,
+                BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED | BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
+                new byte[]{0x01});
 
-        // Deliberately expose one Report-Protocol input report only.
-        // Removing Boot characteristics, Protocol Mode and LED Output removes host-mode ambiguity
-        // and avoids duplicate 0x2A4D instances during this compatibility probe.
-        reportCharacteristic = characteristic(REPORT,
+        reportInputCharacteristic = characteristic(REPORT,
                 BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
                 BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED, new byte[8]);
-        reportCccd = addCccd(reportCharacteristic);
-        BluetoothGattDescriptor reportRef = new BluetoothGattDescriptor(REPORT_REFERENCE,
-                BluetoothGattDescriptor.PERMISSION_READ);
-        reportRef.setValue(new byte[]{0x01, 0x01}); // Report ID 1, Input Report
-        reportCharacteristic.addDescriptor(reportRef);
+        addCccd(reportInputCharacteristic, true);
+        addReportReference(reportInputCharacteristic, (byte) 0x01, (byte) 0x01);
+
+        reportOutputCharacteristic = characteristic(REPORT,
+                BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE
+                        | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED | BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
+                new byte[]{0x00});
+        addReportReference(reportOutputCharacteristic, (byte) 0x01, (byte) 0x02);
+
+        bootInputCharacteristic = characteristic(BOOT_KEYBOARD_INPUT,
+                BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED, new byte[8]);
+        addCccd(bootInputCharacteristic, true);
+
+        bootOutputCharacteristic = characteristic(BOOT_KEYBOARD_OUTPUT,
+                BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE
+                        | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED | BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
+                new byte[]{0x00});
 
         hidService.addCharacteristic(hidInfo);
         hidService.addCharacteristic(reportMap);
         hidService.addCharacteristic(controlPoint);
-        hidService.addCharacteristic(reportCharacteristic);
-        log("HID Report 配置：Report-only；唯一输入报告=2A4D，READ|NOTIFY，CCCD=2902，ReportRef=01 01；"
-                + "不提供 Boot Keyboard(2A22/2A32)、Protocol Mode(2A4E) 或 LED Output Report。");
+        hidService.addCharacteristic(protocolModeCharacteristic);
+        hidService.addCharacteristic(reportInputCharacteristic);
+        hidService.addCharacteristic(reportOutputCharacteristic);
+        hidService.addCharacteristic(bootInputCharacteristic);
+        hidService.addCharacteristic(bootOutputCharacteristic);
 
-        disService = new BluetoothGattService(DEVICE_INFORMATION,
-                BluetoothGattService.SERVICE_TYPE_PRIMARY);
+        log("HID Service 配置：同时支持 Report Protocol 与 Boot Protocol；"
+                + "Report Input(2A4D, ReportRef=01 01)；Report Output(2A4D, ReportRef=01 02)；"
+                + "Boot Input(2A22)；Boot Output(2A32)；Protocol Mode(2A4E)；Control Point(2A4C)。");
+
+        disService = new BluetoothGattService(DEVICE_INFORMATION, BluetoothGattService.SERVICE_TYPE_PRIMARY);
         disService.addCharacteristic(characteristic(PNP_ID, BluetoothGattCharacteristic.PROPERTY_READ,
                 BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED, PNP_ID_VALUE));
 
-        batteryGattService = new BluetoothGattService(BATTERY_SERVICE,
-                BluetoothGattService.SERVICE_TYPE_PRIMARY);
-        batteryGattService.addCharacteristic(characteristic(BATTERY_LEVEL, BluetoothGattCharacteristic.PROPERTY_READ,
+        batteryService = new BluetoothGattService(BATTERY_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
+        batteryService.addCharacteristic(characteristic(BATTERY_LEVEL, BluetoothGattCharacteristic.PROPERTY_READ,
                 BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED, new byte[]{100}));
-    }
 
-    private void addNextService(BluetoothGattService service) {
-        if (gattServer == null || service == null) return;
-        boolean accepted = gattServer.addService(service);
-        if (!accepted) {
-            log("提交 GATT 服务失败：" + service.getUuid());
-            stopInternal(false);
-        }
+        // Scan Parameters Service: 2A4F is Write Without Response only; 2A31 is Notify.
+        // HOGP adds encrypted-link requirements to Scan Parameters Service characteristics.
+        scanParametersService = new BluetoothGattService(SCAN_PARAMETERS_SERVICE,
+                BluetoothGattService.SERVICE_TYPE_PRIMARY);
+        scanIntervalWindowCharacteristic = characteristic(SCAN_INTERVAL_WINDOW,
+                BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
+                new byte[]{0x10, 0x00, 0x10, 0x00});
+        scanRefreshCharacteristic = characteristic(SCAN_REFRESH,
+                BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED, new byte[]{0x00});
+        addCccd(scanRefreshCharacteristic, true);
+        scanParametersService.addCharacteristic(scanIntervalWindowCharacteristic);
+        scanParametersService.addCharacteristic(scanRefreshCharacteristic);
+        log("Scan Parameters Service(1813) 已配置：2A4F=WRITE_NO_RESPONSE only；2A31=NOTIFY + CCCD。");
     }
 
     private BluetoothGattCharacteristic characteristic(UUID uuid, int properties, int permissions, byte[] value) {
@@ -392,36 +372,52 @@ final class BleHidServer {
         return c;
     }
 
-    private BluetoothGattDescriptor addCccd(BluetoothGattCharacteristic characteristic) {
-        BluetoothGattDescriptor d = new BluetoothGattDescriptor(CCCD,
-                BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED
-                        | BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED);
+    private void addCccd(BluetoothGattCharacteristic c, boolean encrypted) {
+        int permissions = encrypted
+                ? BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED | BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED
+                : BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE;
+        BluetoothGattDescriptor d = new BluetoothGattDescriptor(CCCD, permissions);
         d.setValue(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE);
-        characteristic.addDescriptor(d);
-        return d;
+        c.addDescriptor(d);
+    }
+
+    private void addReportReference(BluetoothGattCharacteristic c, byte reportId, byte reportType) {
+        BluetoothGattDescriptor d = new BluetoothGattDescriptor(REPORT_REFERENCE,
+                BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED);
+        d.setValue(new byte[]{reportId, reportType});
+        c.addDescriptor(d);
+    }
+
+    private void addNextService(BluetoothGattService service) {
+        if (gattServer == null || service == null) return;
+        boolean accepted = gattServer.addService(service);
+        if (!accepted) {
+            log("提交 GATT 服务失败：" + service.getUuid() + "；停止本次服务初始化。");
+            stopInternal(false);
+        }
     }
 
     private final BluetoothGattServerCallback gattCallback = new BluetoothGattServerCallback() {
         @Override
         public void onServiceAdded(int status, BluetoothGattService service) {
             if (gattServer == null) {
-                log("收到迟到的 onServiceAdded 回调，但 GATT Server 已关闭；忽略。instanceId=" + instanceId);
+                log("收到迟到的 onServiceAdded 回调，Server 已关闭；忽略。instanceId=" + instanceId);
                 return;
             }
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                log("GATT 服务添加失败：status=" + status + " uuid=" + service.getUuid());
+                log("GATT 服务添加失败：status=" + status + "；uuid=" + service.getUuid());
                 stopInternal(false);
                 return;
             }
-            log("GATT 服务添加回调：status=" + status + "；uuid=" + service.getUuid()
-                    + "；instanceId=" + instanceId);
+            log("GATT 服务添加成功：" + service.getUuid() + "；instanceId=" + instanceId);
             dumpLocalServices("onServiceAdded " + shortUuid(service.getUuid()));
-            // Android registers GATT services asynchronously. Queue them one by one.
             if (HID_SERVICE.equals(service.getUuid())) {
                 addNextService(disService);
             } else if (DEVICE_INFORMATION.equals(service.getUuid())) {
-                addNextService(batteryGattService);
+                addNextService(batteryService);
             } else if (BATTERY_SERVICE.equals(service.getUuid())) {
+                addNextService(scanParametersService);
+            } else if (SCAN_PARAMETERS_SERVICE.equals(service.getUuid())) {
                 startAdvertising();
             }
         }
@@ -429,44 +425,52 @@ final class BleHidServer {
         @Override
         public void onConnectionStateChange(BluetoothDevice device, int status, int newState) {
             String id = safeAddress(device);
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 connectedDevices.put(id, device);
+                protocolModes.putIfAbsent(id, 1);
                 stopAdvertisingForConnection();
-                log("BLE HID 主机已连接，status=" + status + "；设备=" + safeDeviceName(device)
-                        + "；instanceId=" + instanceId);
-                dumpLocalServices("主机连接");
+                log("BLE GATT 客户端已连接：" + safeDeviceName(device) + "；status=" + status
+                        + "；mode=REPORT(default)；instanceId=" + instanceId);
                 requestBondIfNeeded(device);
-                log("等待主机完成安全配对、发现 HID 服务并订阅键盘报告");
+                log("等待主机发现 HID 服务并选择 Report 或 Boot Keyboard 路径。");
+                dumpLocalServices("主机连接");
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connectedDevices.remove(id);
                 reportSubscribers.remove(id);
-                log("BLE HID 主机已断开，status=" + status + "；尝试重新开放广播供再次配对");
-                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(BleHidServer.this::startAdvertising, 500);
+                bootSubscribers.remove(id);
+                scanRefreshSubscribers.remove(id);
+                protocolModes.remove(id);
+                suspendedDevices.remove(id);
+                if (connectedDevices.isEmpty()) pressedUsages.clear();
+                log("BLE GATT 客户端断开：" + safeDeviceName(device) + "；status=" + status);
+                mainHandler.postDelayed(BleHidServer.this::startAdvertising, 500);
             } else {
-                log("GATT 连接状态变化：state=" + newState + " status=" + status);
+                log("GATT 连接状态变化：state=" + newState + "；status=" + status
+                        + "；device=" + safeDeviceName(device));
             }
         }
 
         @Override
         public void onMtuChanged(BluetoothDevice device, int mtu) {
-            log("GATT MTU=" + mtu);
+            log("GATT MTU=" + mtu + "；device=" + safeDeviceName(device));
         }
 
         @Override
         public void onCharacteristicReadRequest(BluetoothDevice device, int requestId,
                                                 int offset, BluetoothGattCharacteristic characteristic) {
-            log("收到特征读取请求：" + shortUuid(characteristic.getUuid()) + "，offset=" + offset);
-            byte[] value = getCharacteristicValue(characteristic);
-            if (offset > value.length) {
+            byte[] value = getCharacteristicValue(device, characteristic);
+            log("收到特征读取：" + shortUuid(characteristic.getUuid()) + "；offset=" + offset
+                    + "；length=" + value.length + "；device=" + safeDeviceName(device));
+            if (offset < 0 || offset > value.length) {
                 gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null);
+                log("特征读取响应：INVALID_OFFSET");
                 return;
             }
             byte[] part = Arrays.copyOfRange(value, offset, value.length);
             gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, part);
-            log("主机读取特征：" + shortUuid(characteristic.getUuid()) + "，offset=" + offset
-                    + "，响应长度=" + part.length
-                    + (REPORT_MAP.equals(characteristic.getUuid()) ? "，Report Map=" + bytesToHex(part) : "")
-                    + (PNP_ID.equals(characteristic.getUuid()) ? "，PnP ID=" + bytesToHex(part) : ""));
+            log("特征读取成功：" + shortUuid(characteristic.getUuid()) + "；responseLength=" + part.length
+                    + (REPORT_MAP.equals(characteristic.getUuid()) ? "；ReportMap=" + bytesToHex(part) : "")
+                    + (PNP_ID.equals(characteristic.getUuid()) ? "；PnP=" + bytesToHex(part) : ""));
         }
 
         @Override
@@ -474,53 +478,87 @@ final class BleHidServer {
                                                  BluetoothGattCharacteristic characteristic,
                                                  boolean preparedWrite, boolean responseNeeded,
                                                  int offset, byte[] value) {
-            log("收到特征写入请求：" + shortUuid(characteristic.getUuid())
-                    + "，value=" + bytesToHex(value) + "，offset=" + offset
-                    + "，prepared=" + preparedWrite);
+            UUID uuid = characteristic.getUuid();
+            String id = safeAddress(device);
             int status = BluetoothGatt.GATT_SUCCESS;
-            if (HID_CONTROL_POINT.equals(characteristic.getUuid())) {
-                log("主机写入 HID Control Point="
-                        + (value != null && value.length > 0 ? (value[0] & 0xFF) : -1));
+            log("收到特征写入：" + shortUuid(uuid) + "；value=" + bytesToHex(value)
+                    + "；offset=" + offset + "；prepared=" + preparedWrite
+                    + "；responseNeeded=" + responseNeeded + "；device=" + safeDeviceName(device));
+
+            if (offset != 0 || preparedWrite) {
+                status = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED;
+            } else if (PROTOCOL_MODE.equals(uuid)) {
+                if (value == null || value.length != 1 || (value[0] != 0x00 && value[0] != 0x01)) {
+                    status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
+                } else {
+                    int mode = value[0] & 0xFF;
+                    protocolModes.put(id, mode);
+                    characteristic.setValue(value);
+                    log("主机选择 HID Protocol Mode=" + (mode == 0 ? "BOOT" : "REPORT")
+                            + "；device=" + safeDeviceName(device));
+                }
+            } else if (HID_CONTROL_POINT.equals(uuid)) {
+                if (value == null || value.length != 1 || (value[0] != 0x00 && value[0] != 0x01)) {
+                    status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
+                } else if (value[0] == 0x00) {
+                    suspendedDevices.add(id);
+                    log("主机发送 HID Suspend；暂停该主机键盘报告");
+                } else {
+                    suspendedDevices.remove(id);
+                    log("主机发送 HID Exit Suspend；恢复键盘报告");
+                }
+            } else if (BOOT_KEYBOARD_OUTPUT.equals(uuid)) {
+                if (value == null || value.length != 1) status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
+                else {
+                    characteristic.setValue(value);
+                    log("Boot Keyboard LED Output=" + bytesToHex(value));
+                }
+            } else if (REPORT.equals(uuid) && characteristic == reportOutputCharacteristic) {
+                if (value == null || value.length != 1) status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
+                else {
+                    characteristic.setValue(value);
+                    log("Report Protocol LED Output=" + bytesToHex(value));
+                }
+            } else if (SCAN_INTERVAL_WINDOW.equals(uuid)) {
+                if (value == null || value.length != 4) status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
+                else {
+                    characteristic.setValue(value);
+                    int interval = (value[0] & 0xFF) | ((value[1] & 0xFF) << 8);
+                    int window = (value[2] & 0xFF) | ((value[3] & 0xFF) << 8);
+                    log("主机写入 Scan Interval Window：interval=" + interval + "；window=" + window);
+                }
+            } else {
+                status = BluetoothGatt.GATT_WRITE_NOT_PERMITTED;
+                log("拒绝对当前未实现的特征写入：" + shortUuid(uuid));
             }
+
             if (responseNeeded) {
                 gattServer.sendResponse(device, requestId, status, offset, null);
+                log("特征写入响应 status=" + status);
             }
-        }
-
-        @Override
-        public void onNotificationSent(BluetoothDevice device, int status) {
-            if (status != BluetoothGatt.GATT_SUCCESS) log("主机通知发送回调失败：status=" + status);
         }
 
         @Override
         public void onDescriptorReadRequest(BluetoothDevice device, int requestId, int offset,
                                             BluetoothGattDescriptor descriptor) {
             BluetoothGattCharacteristic parent = descriptor.getCharacteristic();
-            UUID parentUuid = parent != null ? parent.getUuid() : null;
-            int parentInstance = parent != null ? parent.getInstanceId() : -1;
-            String id = safeAddress(device);
-            byte[] value;
-            if (CCCD.equals(descriptor.getUuid()) && REPORT.equals(parentUuid)) {
-                value = reportSubscribers.contains(id)
-                        ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                        : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE;
-            } else {
-                value = descriptor.getValue();
-                if (value == null) value = new byte[0];
+            byte[] value = descriptor.getValue();
+            if (CCCD.equals(descriptor.getUuid())) {
+                String id = safeAddress(device);
+                if (parent == reportInputCharacteristic) value = cccdValue(reportSubscribers.contains(id));
+                else if (parent == bootInputCharacteristic) value = cccdValue(bootSubscribers.contains(id));
+                else if (parent == scanRefreshCharacteristic) value = cccdValue(scanRefreshSubscribers.contains(id));
             }
-            log("收到描述符读取请求：" + shortUuid(descriptor.getUuid())
-                    + "，parent=" + (parentUuid != null ? shortUuid(parentUuid) : "unknown")
-                    + "，instance=" + parentInstance + "，offset=" + offset);
-            if (offset > value.length) {
+            if (value == null) value = new byte[0];
+            log("收到描述符读取：" + shortUuid(descriptor.getUuid())
+                    + "；parent=" + (parent == null ? "?" : shortUuid(parent.getUuid()))
+                    + "；value=" + bytesToHex(value) + "；device=" + safeDeviceName(device));
+            if (offset < 0 || offset > value.length) {
                 gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null);
-                log("描述符读取响应失败：INVALID_OFFSET");
                 return;
             }
             byte[] part = Arrays.copyOfRange(value, offset, value.length);
             gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, part);
-            log("描述符读取响应：" + shortUuid(descriptor.getUuid())
-                    + "，parent=" + (parentUuid != null ? shortUuid(parentUuid) : "unknown")
-                    + "，value=" + bytesToHex(part));
         }
 
         @Override
@@ -529,29 +567,36 @@ final class BleHidServer {
                                              boolean preparedWrite, boolean responseNeeded,
                                              int offset, byte[] value) {
             BluetoothGattCharacteristic parent = descriptor.getCharacteristic();
-            UUID parentUuid = parent != null ? parent.getUuid() : null;
-            int parentInstance = parent != null ? parent.getInstanceId() : -1;
-            log("收到描述符写入请求：descriptor=" + shortUuid(descriptor.getUuid())
-                    + "，parent=" + (parentUuid != null ? shortUuid(parentUuid) : "unknown")
-                    + "，instance=" + parentInstance + "，value=" + bytesToHex(value)
-                    + "，offset=" + offset + "，prepared=" + preparedWrite);
-
             int status = BluetoothGatt.GATT_SUCCESS;
-            if (CCCD.equals(descriptor.getUuid()) && REPORT.equals(parentUuid)) {
+            String id = safeAddress(device);
+            log("收到描述符写入：" + shortUuid(descriptor.getUuid())
+                    + "；parent=" + (parent == null ? "?" : shortUuid(parent.getUuid()))
+                    + "；value=" + bytesToHex(value) + "；offset=" + offset
+                    + "；prepared=" + preparedWrite + "；device=" + safeDeviceName(device));
+
+            if (preparedWrite || offset != 0) {
+                status = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED;
+            } else if (CCCD.equals(descriptor.getUuid())) {
                 if (value == null || value.length != 2
                         || (!Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
                         && !Arrays.equals(value, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE))) {
                     status = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED;
-                    log("拒绝无效的 Report CCCD 值；预期 01 00（通知开启）或 00 00（关闭）");
                 } else {
-                    descriptor.setValue(value);
-                    String id = safeAddress(device);
                     boolean enabled = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-                    if (enabled) reportSubscribers.add(id); else reportSubscribers.remove(id);
-                    log("主机对唯一 Report Input(2A4D) 的通知订阅=" + (enabled ? "开启" : "关闭"));
+                    descriptor.setValue(value);
+                    if (parent == reportInputCharacteristic) {
+                        if (enabled) reportSubscribers.add(id); else reportSubscribers.remove(id);
+                        log("Report Input(2A4D) 通知订阅=" + (enabled ? "开启" : "关闭"));
+                    } else if (parent == bootInputCharacteristic) {
+                        if (enabled) bootSubscribers.add(id); else bootSubscribers.remove(id);
+                        log("Boot Keyboard Input(2A22) 通知订阅=" + (enabled ? "开启" : "关闭"));
+                    } else if (parent == scanRefreshCharacteristic) {
+                        if (enabled) scanRefreshSubscribers.add(id); else scanRefreshSubscribers.remove(id);
+                        log("Scan Refresh(2A31) 通知订阅=" + (enabled ? "开启" : "关闭"));
+                    } else {
+                        log("收到非输入报告 CCCD 写入");
+                    }
                 }
-            } else if (CCCD.equals(descriptor.getUuid())) {
-                log("收到非键盘输入报告的 CCCD 写入请求");
             } else {
                 descriptor.setValue(value);
             }
@@ -561,28 +606,42 @@ final class BleHidServer {
             }
         }
 
+        @Override
+        public void onNotificationSent(BluetoothDevice device, int status) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                log("键盘通知已由 Android 蓝牙栈发送：device=" + safeDeviceName(device));
+            } else {
+                log("键盘通知发送完成回调失败：status=" + status + "；device=" + safeDeviceName(device));
+            }
+        }
     };
 
-    private byte[] getCharacteristicValue(BluetoothGattCharacteristic c) {
-        UUID id = c.getUuid();
-        if (HID_INFORMATION.equals(id)) return HID_INFO_VALUE;
-        if (REPORT_MAP.equals(id)) return REPORT_MAP_VALUE;
-        if (PNP_ID.equals(id)) return PNP_ID_VALUE;
+    private byte[] cccdValue(boolean enabled) {
+        return enabled ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE;
+    }
+
+    private byte[] getCharacteristicValue(BluetoothDevice device, BluetoothGattCharacteristic c) {
+        UUID uuid = c.getUuid();
+        if (HID_INFORMATION.equals(uuid)) return HID_INFO_VALUE;
+        if (REPORT_MAP.equals(uuid)) return REPORT_MAP_VALUE;
+        if (PNP_ID.equals(uuid)) return PNP_ID_VALUE;
+        if (c == protocolModeCharacteristic) {
+            int mode = protocolModes.getOrDefault(safeAddress(device), 1);
+            return new byte[]{(byte) mode};
+        }
         byte[] value = c.getValue();
-        return value != null ? value : new byte[0];
+        return value == null ? new byte[0] : value;
     }
 
     private void stopAdvertisingForConnection() {
         if (advertiser == null || advertiseCallback == null) return;
-        try {
-            advertiser.stopAdvertising(advertiseCallback);
-        } catch (Exception ignored) {}
+        try { advertiser.stopAdvertising(advertiseCallback); } catch (Exception ignored) { }
         advertising = false;
         advertiseCallback = null;
     }
 
     private void startAdvertising() {
-        // A delayed disconnect callback must not restart advertising after stopInternal() closed the server.
         if (gattServer == null || advertiser == null || advertising) return;
         try {
             AdvertiseSettings settings = new AdvertiseSettings.Builder()
@@ -591,31 +650,21 @@ final class BleHidServer {
                     .setConnectable(true)
                     .setTimeout(0)
                     .build();
-
-            // Put the complete local name in the PRIMARY advertisement packet.
-            // This makes the device identifiable even to passive scanners that do not
-            // issue an active scan request and therefore never receive Scan Response data.
-            // Flags (added by Android) + 16-bit HID UUID + 16-byte name fit in the legacy
-            // 31-byte advertisement payload.
             AdvertiseData data = new AdvertiseData.Builder()
                     .addServiceUuid(new ParcelUuid(HID_SERVICE))
                     .setIncludeDeviceName(true)
                     .setIncludeTxPowerLevel(false)
                     .build();
-
             advertiseCallback = new AdvertiseCallback() {
-                @Override
-                public void onStartSuccess(AdvertiseSettings settingsInEffect) {
+                @Override public void onStartSuccess(AdvertiseSettings inEffect) {
                     advertising = true;
                     updateScanIdentityText();
-                    log("BLE HID 广播已启动；主广播包含 Complete Local Name=" + safeAdapterName()
-                            + " 和 HID Service UUID=1812；无需等待 Scan Response。");
+                    log("BLE HOGP 广播已启动；主广播包含名称=" + BROADCAST_NAME
+                            + "；HID Service UUID=1812；instanceId=" + instanceId);
                 }
-
-                @Override
-                public void onStartFailure(int errorCode) {
+                @Override public void onStartFailure(int errorCode) {
                     advertising = false;
-                    log("BLE HID 广播启动失败：errorCode=" + errorCode + "（请把完整日志发回）");
+                    log("BLE HOGP 广播启动失败：errorCode=" + errorCode);
                 }
             };
             advertiser.startAdvertising(settings, data, advertiseCallback);
@@ -628,74 +677,236 @@ final class BleHidServer {
     }
 
     boolean sendPageDown() {
-        if (gattServer == null || connectedDevices.isEmpty()) {
-            log("发送 PageDown 失败：尚无 BLE 主机连接");
-            return false;
-        }
-        final byte[] down = new byte[]{0, 0, 0x4E, 0, 0, 0, 0, 0}; // HID Keyboard Page Down usage 0x4E
-        final byte[] up = new byte[8];
-        boolean sent = notifyReport(down);
-        if (!sent) return false;
-        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> notifyReport(up), 90);
-        log("已发送测试键 PageDown（按下后自动释放）");
-        return true;
+        return tapUsage(0x4E, "测试 PageDown");
     }
 
-    private boolean notifyReport(byte[] value) {
+    /** Maps a captured YYYKQ Android key event to a standard keyboard usage. */
+    boolean forwardKeyEvent(KeyEvent event) {
+        if (!forwardingEnabled || event == null || activeSubscriberCount() == 0) return false;
+        int usage = mapAndroidKeyCode(event.getKeyCode());
+        if (usage == 0) return false;
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            pressedUsages.add(usage);
+            return sendCurrentKeyboardReport("YYYKQ 转发 " + KeyEvent.keyCodeToString(event.getKeyCode()));
+        }
+        if (event.getAction() == KeyEvent.ACTION_UP) {
+            pressedUsages.remove(usage);
+            return sendCurrentKeyboardReport("YYYKQ 释放 " + KeyEvent.keyCodeToString(event.getKeyCode()));
+        }
+        return false;
+    }
+
+    private int mapAndroidKeyCode(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP: return 0x52;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return 0x51;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return 0x50;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return 0x4F;
+            case KeyEvent.KEYCODE_PAGE_UP: return 0x4B;
+            case KeyEvent.KEYCODE_PAGE_DOWN: return 0x4E;
+            case KeyEvent.KEYCODE_VOLUME_UP: return 0x4B;
+            case KeyEvent.KEYCODE_VOLUME_DOWN: return 0x4E;
+            case KeyEvent.KEYCODE_ENTER: return 0x28;
+            case KeyEvent.KEYCODE_NUMPAD_ENTER: return 0x58;
+            case KeyEvent.KEYCODE_DPAD_CENTER: return 0x28;
+            case KeyEvent.KEYCODE_BACK: return 0x29;
+            case KeyEvent.KEYCODE_MENU: return 0x29;
+            default: return 0;
+        }
+    }
+
+    private boolean tapUsage(int usage, String source) {
+        if (activeSubscriberCount() == 0) {
+            log(source + "失败：当前没有与主机 Protocol Mode 匹配的输入报告订阅。");
+            return false;
+        }
+        pressedUsages.add(usage);
+        boolean downSent = sendCurrentKeyboardReport(source + " 按下");
+        mainHandler.postDelayed(() -> {
+            pressedUsages.remove(usage);
+            sendCurrentKeyboardReport(source + " 释放");
+        }, 90);
+        return downSent;
+    }
+
+    private boolean sendCurrentKeyboardReport(String reason) {
         if (gattServer == null) return false;
-        boolean any = false;
+        byte[] report = new byte[8];
+        int index = 2;
+        for (Integer usage : pressedUsages) {
+            if (index >= report.length) break;
+            report[index++] = (byte) (usage & 0xFF);
+        }
+        boolean sent = false;
         for (Map.Entry<String, BluetoothDevice> entry : connectedDevices.entrySet()) {
             String id = entry.getKey();
             BluetoothDevice device = entry.getValue();
-            if (!reportSubscribers.contains(id)) continue;
+            if (suspendedDevices.contains(id)) continue;
+            int mode = protocolModes.getOrDefault(id, 1);
+            BluetoothGattCharacteristic target;
+            if (mode == 0) {
+                target = bootSubscribers.contains(id) ? bootInputCharacteristic : null;
+            } else {
+                target = reportSubscribers.contains(id) ? reportInputCharacteristic : null;
+            }
+            if (target == null) {
+                log("当前主机没有订阅与 Protocol Mode 匹配的输入报告：mode="
+                        + (mode == 0 ? "BOOT" : "REPORT") + "；device=" + safeDeviceName(device));
+                continue;
+            }
             try {
-                reportCharacteristic.setValue(value);
-                int status;
+                target.setValue(report);
                 if (Build.VERSION.SDK_INT >= 33) {
-                    status = gattServer.notifyCharacteristicChanged(device, reportCharacteristic, false, value);
-                    if (status == 0) any = true;
-                    else log("Report Input 通知发送失败：status=" + status);
+                    int result = gattServer.notifyCharacteristicChanged(device, target, false, report);
+                    if (result == 0) {
+                        sent = true;
+                        log(reason + "；mode=" + (target == bootInputCharacteristic ? "BOOT" : "REPORT")
+                                + "；report=" + bytesToHex(report) + "；device=" + safeDeviceName(device));
+                    } else {
+                        log("notifyCharacteristicChanged 失败：status=" + result + "；device=" + safeDeviceName(device));
+                    }
                 } else {
-                    reportCharacteristic.setValue(value);
-                    boolean ok = gattServer.notifyCharacteristicChanged(device, reportCharacteristic, false);
-                    any |= ok;
-                    if (!ok) log("Report Input 通知发送失败（notifyCharacteristicChanged=false）");
+                    boolean ok = gattServer.notifyCharacteristicChanged(device, target, false);
+                    if (ok) {
+                        sent = true;
+                        log(reason + "；mode=" + (target == bootInputCharacteristic ? "BOOT" : "REPORT")
+                                + "；report=" + bytesToHex(report) + "；device=" + safeDeviceName(device));
+                    } else log("notifyCharacteristicChanged 返回 false；device=" + safeDeviceName(device));
                 }
             } catch (SecurityException e) {
-                log("发送 Report Input 通知被系统拒绝：" + e.getMessage());
+                log("发送键盘报告被系统拒绝：" + e.getMessage());
             }
         }
-        if (!any) log("未发送键盘报告：Report Host 尚未订阅唯一输入报告 2A4D 的 CCCD 通知");
-        return any;
+        if (!sent && activeSubscriberCount() == 0) {
+            log(reason + "失败：主机尚未订阅与所选 Protocol Mode 匹配的输入报告 CCCD。");
+        }
+        return sent;
     }
 
-    void stop() {
-        stopInternal(true);
-    }
+    void stop() { stopInternal(true); }
 
     private void stopInternal(boolean writeLog) {
         try {
             if (advertiser != null && advertiseCallback != null && hasBluetoothPermissions()) {
                 advertiser.stopAdvertising(advertiseCallback);
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) { }
         advertising = false;
         advertiseCallback = null;
-        try {
-            if (gattServer != null) gattServer.close();
-        } catch (Exception ignored) {}
+        try { if (gattServer != null) gattServer.close(); } catch (Exception ignored) { }
         gattServer = null;
         connectedDevices.clear();
         reportSubscribers.clear();
-        bondTrackedDevices.clear();
+        bootSubscribers.clear();
+        scanRefreshSubscribers.clear();
+        protocolModes.clear();
+        suspendedDevices.clear();
+        pressedUsages.clear();
         unregisterBondStateReceiver();
         restoreAdapterName();
-        if (writeLog) log("BLE HID GATT Server 与广播已停止；instanceId=" + instanceId);
+        if (writeLog) log("BLE HOGP GATT Server 与广播已停止；instanceId=" + instanceId);
+    }
+
+    private void requestBondIfNeeded(BluetoothDevice device) {
+        if (device == null) return;
+        String id = safeAddress(device);
+        bondTrackedDevices.add(id);
+        try {
+            int state = device.getBondState();
+            log("主机绑定状态=" + bondStateName(state) + "；device=" + safeDeviceName(device));
+            if (state == BluetoothDevice.BOND_NONE) {
+                boolean requested = device.createBond();
+                log("createBond()=" + requested + "；如系统显示配对确认，请允许。");
+            }
+        } catch (Exception e) {
+            log("检查/请求绑定失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
+    private void registerBondStateReceiver() {
+        if (bondReceiverRegistered) return;
+        bondStateReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context receiverContext, Intent intent) {
+                if (!BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(intent.getAction())) return;
+                BluetoothDevice device;
+                if (Build.VERSION.SDK_INT >= 33) {
+                    device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+                } else {
+                    //noinspection deprecation
+                    device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                }
+                if (device == null || !bondTrackedDevices.contains(safeAddress(device))) return;
+                int previous = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.BOND_NONE);
+                int current = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE);
+                log("配对状态变化：" + safeDeviceName(device) + "；" + bondStateName(previous)
+                        + " -> " + bondStateName(current));
+            }
+        };
+        try {
+            IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+            if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(bondStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            else context.registerReceiver(bondStateReceiver, filter);
+            bondReceiverRegistered = true;
+        } catch (Exception e) {
+            log("注册配对状态接收器失败：" + e.getMessage());
+        }
+    }
+
+    private void unregisterBondStateReceiver() {
+        if (!bondReceiverRegistered || bondStateReceiver == null) return;
+        try { context.unregisterReceiver(bondStateReceiver); } catch (Exception ignored) { }
+        bondReceiverRegistered = false;
+        bondStateReceiver = null;
+    }
+
+    private String bondStateName(int state) {
+        if (state == BluetoothDevice.BOND_BONDED) return "BOND_BONDED(已绑定)";
+        if (state == BluetoothDevice.BOND_BONDING) return "BOND_BONDING(绑定中)";
+        if (state == BluetoothDevice.BOND_NONE) return "BOND_NONE(未绑定)";
+        return "UNKNOWN(" + state + ")";
+    }
+
+    private String safeDeviceName(BluetoothDevice device) {
+        try {
+            String name = device == null ? null : device.getName();
+            return name == null || name.isEmpty() ? "未命名设备" : name;
+        } catch (Exception e) { return "设备名称不可读"; }
+    }
+
+    private String safeAddress(BluetoothDevice device) {
+        try { return device == null ? "unknown" : device.getAddress(); }
+        catch (Exception e) { return "unknown"; }
+    }
+
+    private String safeAdapterName() {
+        try { return adapter == null ? "unknown" : String.valueOf(adapter.getName()); }
+        catch (Exception e) { return "unknown"; }
+    }
+
+    private void updateScanIdentityText() {
+        String addressText;
+        try {
+            String mac = adapter != null ? adapter.getAddress() : null;
+            if (isUsableMac(mac)) {
+                addressText = "适配器硬件地址=" + mac + "（不保证等于 BLE 随机广播地址）";
+            } else {
+                addressText = "BLE 随机广播地址由系统隐私机制管理，普通 APP 无法可靠读取";
+            }
+        } catch (Exception e) {
+            addressText = "BLE 随机广播地址由系统隐私机制管理，普通 APP 无法可靠读取";
+        }
+        scanIdentityText = "广播名称：" + BROADCAST_NAME + "\nHID Service UUID：1812\n"
+                + addressText + "\n本版同时提供 Report 与 Boot Keyboard 两种 HOGP 模式。";
+    }
+
+    private boolean isUsableMac(String address) {
+        return address != null && !"02:00:00:00:00:00".equalsIgnoreCase(address)
+                && address.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}");
     }
 
     private void restoreAdapterName() {
         if (nameChanged && adapter != null && oldAdapterName != null && hasBluetoothPermissions()) {
-            try { adapter.setName(oldAdapterName); } catch (Exception ignored) {}
+            try { adapter.setName(oldAdapterName); } catch (Exception ignored) { }
         }
         nameChanged = false;
     }
@@ -706,67 +917,25 @@ final class BleHidServer {
                 && context.checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void updateScanIdentityText() {
-        String name = safeAdapterName();
-        String addressInfo;
-        try {
-            // BluetoothAdapter.getAddress() is protected by Android's hidden
-            // LOCAL_MAC_ADDRESS permission on modern Android. A regular app may be denied
-            // or receive the masked placeholder. Even a readable adapter MAC is not
-            // guaranteed to equal the BLE advertiser's privacy address.
-            String address = adapter != null ? adapter.getAddress() : null;
-            if (isUsableMac(address)) {
-                addressInfo = "蓝牙适配器硬件地址：" + address
-                        + "（仅供参考；它不保证等于 BLE 广播使用的随机地址）";
-                log("本机蓝牙适配器硬件地址可读：" + address
-                        + "；注意这不保证等于 BLE 广播随机地址。");
-            } else {
-                addressInfo = "BLE 广播地址：Android 返回隐藏值/不可用；普通 APP 无法读取实际广播随机地址。";
-                log("本机 BLE 广播地址不可读取：Android 未向普通应用公开有效 MAC 地址。");
-            }
-        } catch (SecurityException e) {
-            addressInfo = "BLE 广播地址：Android 隐私限制，读取需要系统级 LOCAL_MAC_ADDRESS 权限；普通 APP 无法读取。";
-            log("本机蓝牙地址读取被系统拒绝（预期的隐私限制）：" + e.getMessage());
-        } catch (Exception e) {
-            addressInfo = "BLE 广播地址：当前 Android 系统未提供可读取的地址。";
-            log("读取本机蓝牙地址失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+    private void log(String message) { LogStore.add(context, "BLE: " + message); }
+
+    private static UUID uuid16(int shortUuid) {
+        return UUID.fromString(String.format(Locale.US,
+                "0000%04X-0000-1000-8000-00805F9B34FB", shortUuid));
+    }
+
+    private static String shortUuid(UUID uuid) {
+        String s = uuid.toString().toUpperCase(Locale.US);
+        return s.startsWith("0000") ? s.substring(4, 8) : s;
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        if (bytes == null) return "null";
+        StringBuilder b = new StringBuilder();
+        for (byte value : bytes) {
+            if (b.length() > 0) b.append(' ');
+            b.append(String.format(Locale.US, "%02X", value & 0xFF));
         }
-        scanIdentityText = "扫描识别名称：" + name
-                + "\nHID Service UUID：1812"
-                + "\n" + addressInfo
-                + "\n本版已把完整设备名称放入主广播包；Advertisement Watcher 被动扫描时也应能看到名称。";
-    }
-
-    private boolean isUsableMac(String address) {
-        if (address == null || "02:00:00:00:00:00".equalsIgnoreCase(address)) return false;
-        return address.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}");
-    }
-
-    private String safeAdapterName() {
-        try { return adapter != null ? String.valueOf(adapter.getName()) : "unknown"; }
-        catch (Exception e) { return "unknown"; }
-    }
-
-    private String safeAddress(BluetoothDevice device) {
-        try { return device != null ? device.getAddress() : "unknown"; }
-        catch (Exception e) { return "unknown"; }
-    }
-
-    private String shortUuid(UUID uuid) {
-        return uuid.toString().substring(4, 8).toUpperCase(java.util.Locale.US);
-    }
-
-    private String bytesToHex(byte[] value) {
-        if (value == null) return "null";
-        StringBuilder out = new StringBuilder();
-        for (byte b : value) {
-            if (out.length() > 0) out.append(' ');
-            out.append(String.format(java.util.Locale.US, "%02X", b & 0xFF));
-        }
-        return out.toString();
-    }
-
-    private void log(String message) {
-        LogStore.add(context, "BLE: " + message);
+        return b.toString();
     }
 }

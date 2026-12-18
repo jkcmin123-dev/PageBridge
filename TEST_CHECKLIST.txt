@@ -1,10 +1,12 @@
-PageBridge 0.3.8 测试清单
+PageBridge 0.3.9 最终 iReader 实机测试清单
 
-1. 安装 APK 后启用无障碍服务，手机连接 YYYKQ，确认按键出现 KEY EVENT。
-2. 启动 BLE HID 键盘。
-3. 查看 APP 中“扫描识别信息”：名称应为 PageBridge 0.3.8；显示地址读取是否受 Android 限制。
-4. 打开 Bluetooth LE Explorer 的 Advertisement Watcher，寻找 Complete Local Name = PageBridge 0.3.8，Service UUID = 1812。
-5. 请确认名称是否出现在主广播包中，而不是仅在 Scan Response 中。
-6. Windows 连接 PageBridge 后，查看是否读取 2A4A/2A4B/2A4D 和 2908/2902。
-7. 关键成功标志仍是对 Report Input(2A4D) 的 CCCD 写入 01 00，以及日志“通知订阅=开启”。
-8. 暂时不要把本版当成完整转发版；它仍是 BLE HID 兼容性诊断版，不含按键映射/转发。
+1. iReader 删除以前的 PageBridge 配对记录。
+2. 手机安装 0.3.9，启用无障碍服务，连接 YYYKQ，确认 KEY EVENT。
+3. 在 APP 点击启动 BLE HID 键盘。
+4. iReader 搜索、配对并连接 PageBridge 0.3.9；手机 APP 保持在前台。
+5. 等待以下任一订阅成功：
+   - Report Input(2A4D) 通知订阅=开启；或
+   - HID Protocol Mode=BOOT，且 Boot Keyboard Input(2A22) 通知订阅=开启。
+6. 点击“发送测试键：PageDown”，检查 iReader 是否翻页。
+7. 手动翻页成功后，开启“YYYKQ → iReader 自动按键转发”，测试方向键、PageUp/PageDown、音量键。
+8. 若失败，复制 APP 完整诊断日志。不要做 Windows 或 Bluetooth LE Explorer 测试。

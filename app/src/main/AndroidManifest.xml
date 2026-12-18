@@ -14,7 +14,7 @@
     <application
         android:name=".PageBridgeApplication"
         android:allowBackup="false"
-        android:label="PageBridge 0.3.8"
+        android:label="PageBridge 0.3.9"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 

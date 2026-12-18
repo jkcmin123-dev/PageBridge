@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">PageBridge 0.3.8</string>
-    <string name="accessibility_service_description">仅用于测试并记录蓝牙遥控器发出的按键事件；不会读取屏幕内容，也不会拦截按键。</string>
+    <string name="app_name">PageBridge 0.3.9</string>
+    <string name="accessibility_service_description">捕获 YYYKQ 蓝牙遥控器按键；可在 PageBridge 中选择是否将按键转发给已连接的 iReader。不读取屏幕内容。</string>
 </resources>

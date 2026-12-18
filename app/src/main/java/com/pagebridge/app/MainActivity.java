@@ -5,7 +5,6 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -22,20 +21,22 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 public class MainActivity extends Activity {
-    private static final int REQUEST_BT_PERMISSIONS = 301;
+    private static final int REQUEST_BT_PERMISSIONS = 309;
     private final Handler handler = new Handler();
     private BleHidServer bleHidServer;
     private TextView accessibilityStatus;
     private TextView lastKeyStatus;
     private TextView bleStatus;
     private TextView bleScanInfo;
+    private TextView forwardingStatus;
     private TextView logView;
+    private Button forwardingButton;
     private boolean permissionRequestPending;
 
     private final Runnable refreshRunnable = new Runnable() {
         @Override public void run() {
             refreshUi();
-            handler.postDelayed(this, 700);
+            handler.postDelayed(this, 650);
         }
     };
 
@@ -44,28 +45,25 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         bleHidServer = ((PageBridgeApplication) getApplication()).getBleHidServer();
         buildUi();
-        LogStore.add(this, "PageBridge 0.3.8 已启动；使用 Report-only 最小 HID 服务诊断；暂不做按键转发/映射");
+        LogStore.add(this, "PageBridge 0.3.9 最终实机测试版已启动；同时提供 HOGP Report 与 Boot Keyboard；加入 YYYKQ 到 iReader 自动转发");
+        LogStore.add(this, "BLE HID 管理器 instanceId=" + bleHidServer.getInstanceId());
         refreshUi();
     }
 
-    @Override
-    protected void onResume() {
+    @Override protected void onResume() {
         super.onResume();
         handler.removeCallbacks(refreshRunnable);
         handler.post(refreshRunnable);
     }
 
-    @Override
-    protected void onPause() {
+    @Override protected void onPause() {
         super.onPause();
         handler.removeCallbacks(refreshRunnable);
     }
 
-    @Override
-    protected void onDestroy() {
+    @Override protected void onDestroy() {
         handler.removeCallbacks(refreshRunnable);
-        // The BLE server belongs to PageBridgeApplication, not this Activity.
-        // Activity recreation must not orphan or duplicate the GATT server.
+        // BLE GATT Server is owned by PageBridgeApplication and survives Activity recreation.
         super.onDestroy();
     }
 
@@ -73,52 +71,78 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(16), dp(18), dp(28));
+        root.setPadding(dp(18), dp(16), dp(18), dp(30));
         scroll.addView(root);
 
-        addText(root, "PageBridge 0.3.8", 25, true, 0, 8);
-        addText(root, "兼容性验证版：输入端捕获 YYYKQ 按键；输出端只提供一个最简 Report-Protocol 键盘输入报告，用于确认主机是否会订阅 CCCD。", 14, false, 0, 14);
+        addText(root, "PageBridge 0.3.9", 25, true, 0, 7);
+        addText(root,
+                "最终实机测试版：手机通过无障碍服务捕获 YYYKQ 按键，再通过 BLE HOGP 键盘报告发送给 iReader。"
+                        + "本版同时提供 Report Protocol 与 Boot Protocol，兼容不同类型的 HID Host。",
+                14, false, 0, 14);
 
-        addSection(root, "一、输入端：捕获 YYYKQ 按键");
+        addSection(root, "一、输入端：连接 YYYKQ 遥控器");
         accessibilityStatus = addText(root, "无障碍服务状态：检查中", 15, true, 0, 5);
         lastKeyStatus = addText(root, "最近按键：尚未捕获到按键事件", 14, false, 0, 8);
         addButton(root, "① 打开无障碍设置并启用 PageBridge 按键捕获", v -> {
             try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
             catch (Exception e) { toast("无法打开无障碍设置：" + e.getMessage()); }
         });
-        addButton(root, "② 打开蓝牙设置，检查 YYYKQ 已连接", v -> {
+        addButton(root, "② 打开蓝牙设置，确认 YYYKQ 已连接", v -> {
             try { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
             catch (Exception e) { toast("无法打开蓝牙设置：" + e.getMessage()); }
         });
-        addText(root, "测试方法：先在系统蓝牙设置中让 YYYKQ 连接手机；再启用上面的无障碍服务。返回本页，按遥控器任意实体按键。若成功，下面的日志会出现 KEY EVENT，并显示设备名是否为 YYYKQ。\n\n注意：本版只观察按键，返回 false，不会拦截按键；音量键等系统按键可能受 Flyme/Android 限制。若另一个无障碍服务已占用按键过滤权，本服务也可能收不到事件。", 13, false, 0, 14);
+        addText(root,
+                "先让手机在系统蓝牙中连接 YYYKQ，并启用 PageBridge 无障碍服务。按下遥控器时，日志应出现 KEY EVENT，设备名为 YYYKQ Keyboard。",
+                13, false, 0, 14);
 
-        addSection(root, "二、输出端：手机模拟 BLE HID 键盘");
+        addSection(root, "二、输出端：手机模拟 BLE HOGP 键盘");
         bleStatus = addText(root, "BLE 键盘状态：尚未启动", 15, true, 0, 6);
-        bleScanInfo = addText(root,
-                "扫描识别信息：启动后显示。注意：Android 可能不向普通 APP 暴露 BLE 随机广播地址。",
-                13, false, 0, 8);
-        addButton(root, "③ 启动 BLE HID 键盘（PageBridge 0.3.8）", v -> startBleServer());
-        addButton(root, "④ 打印服务端实际 GATT 服务列表（诊断）", v -> {
+        bleScanInfo = addText(root, "扫描识别信息：启动后显示。BLE 随机地址由 Android 管理，普通 APP 无法可靠读取。", 13, false, 0, 8);
+        addButton(root, "③ 启动 BLE HID 键盘（PageBridge 0.3.9）", v -> startBleServer());
+        addButton(root, "打印本机 GATT 服务数据库（诊断）", v -> {
             if (bleHidServer != null) bleHidServer.dumpGattDatabase();
             refreshUi();
         });
-        addButton(root, "⑤ 停止 BLE HID 键盘", v -> {
-            if (bleHidServer != null) bleHidServer.stop();
+        addButton(root, "停止 BLE HID 键盘", v -> {
+            if (bleHidServer != null) {
+                bleHidServer.setForwardingEnabled(false);
+                bleHidServer.stop();
+            }
             refreshUi();
         });
-        addButton(root, "⑥ 发送测试键：PageDown（翻下一页）", v -> {
-            if (bleHidServer == null || !bleHidServer.sendPageDown()) {
-                toast("未能发送。请先确认 iReader 已连接并订阅 HID 键盘报告。");
-            }
-        });
-        addText(root, "测试方法：点击启动；本版把完整名称 PageBridge 0.3.8 放进主广播包，因此 Bluetooth LE Explorer 的 Advertisement Watcher 即使被动扫描，也应能直接显示名称，不必依赖 Scan Response。若仍然只显示地址，请同时按 HID Service UUID=1812 核对。连接后回到本 APP，查看日志中的“绑定状态”。若出现系统配对提示，请按提示确认。HOGP 需要完成绑定与加密；本版只提供 Report Protocol，不提供 Boot Protocol、Protocol Mode 或 LED 输出。只有看到主机对唯一 Report Input(2A4D) 写入 CCCD=01 00 并出现“通知订阅=开启”，才算完成准备。\n\n重要：Android 普通应用通常无法读取实际 BLE 广播随机地址；本版会显示系统是否允许读取蓝牙适配器硬件地址，但该硬件地址也不保证等于扫描器显示的 BLE 地址。\n\n本版不负责自动连接 iReader，也不保证每台手机都支持 BLE 外设广播；若启动失败，日志会显示具体系统错误。将本 APP 切到后台去 iReader 配对时，不要从最近任务中划掉它。", 13, false, 0, 14);
+        addText(root,
+                "启动后在 iReader 的蓝牙设置中删除之前保存的 PageBridge 旧配对记录，再搜索并连接 PageBridge 0.3.9。"
+                        + "允许手机与电纸书完成配对。连接后，本 APP 应记录 Report Input(2A4D) 或 Boot Keyboard Input(2A22) 的 CCCD 通知订阅。",
+                13, false, 0, 14);
 
-        addSection(root, "三、诊断日志（请在测试后复制发回）");
+        addSection(root, "三、直接测试电纸书，再启用遥控器转发");
+        addButton(root, "④ 发送测试键：PageDown（翻下一页）", v -> {
+            if (bleHidServer == null || !bleHidServer.sendPageDown()) {
+                toast("未能发送。请确认 iReader 已连接，并已订阅 Report 或 Boot Keyboard Input 通知。");
+            } else {
+                toast("PageDown 报告已交给 Android 蓝牙栈发送；请观察电纸书是否翻页。");
+            }
+            refreshUi();
+        });
+        forwardingStatus = addText(root, "YYYKQ 自动转发：关闭", 15, true, 0, 5);
+        forwardingButton = addButton(root, "⑤ 开启 YYYKQ → iReader 自动按键转发", v -> {
+            if (bleHidServer == null) return;
+            boolean enabled = !bleHidServer.isForwardingEnabled();
+            bleHidServer.setForwardingEnabled(enabled);
+            refreshUi();
+            toast(enabled ? "自动转发已开启。按 YYYKQ 测试电纸书。" : "自动转发已关闭。");
+        });
+        addText(root,
+                "请先确认手动 PageDown 能让 iReader 翻页，再开启自动转发。默认映射：方向键→方向键；PageUp/音量+→上一页；"
+                        + "PageDown/音量−→下一页；Enter→确认；Back/Menu→Esc。只有成功发送到已订阅的 HID 主机时，遥控器按键才会被手机拦截。",
+                13, false, 0, 14);
+
+        addSection(root, "四、诊断日志");
         logView = addText(root, "", 12, false, 0, 8);
         logView.setTextIsSelectable(true);
         addButton(root, "复制全部诊断日志", v -> {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            cm.setPrimaryClip(ClipData.newPlainText("PageBridge 0.3.8 log", LogStore.getLog(this)));
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("PageBridge 0.3.9 log", LogStore.getLog(this)));
             toast("日志已复制，可以粘贴到聊天中");
         });
         addButton(root, "清空日志", v -> {
@@ -126,8 +150,11 @@ public class MainActivity extends Activity {
             LogStore.add(this, "日志已清空");
             refreshUi();
         });
+        addText(root,
+                "说明：本版尝试同时支持 HOGP Report Host 与 Boot Host。Report Host 应订阅 2A4D 的输入报告；Boot Host 应将 Protocol Mode(2A4E) 设为 0，并订阅 2A22。"
+                        + "本版不再要求 Windows 或 Bluetooth LE Explorer 测试，直接使用 iReader 验证。若本次仍没有任何输入报告订阅，或 PageDown 无法翻页，我们就以这次结果作为最终结论，不再继续迭代。",
+                12, false, 0, 8);
 
-        addText(root, "本版 0.3.8 的扫描识别改动：将完整名称 PageBridge 0.3.8 放入主广播包，避免 Advertisement Watcher 只看到随机地址；启动后本页会显示名称、HID Service UUID 和系统是否允许读取蓝牙适配器硬件地址。Android 普通 APP 通常不能读取 BLE 实际随机广播地址，因此请优先用名称 + UUID 识别设备，不要把适配器硬件地址误当成广播地址。\n\n服务端仍由 Application 级单例管理；当前 Report Input CCCD 未被 Windows/iReader 订阅的问题尚未解决。本版本不改变 Report Map、PnP ID、CCCD 权限或报告格式，只改广告名称呈现与扫描身份诊断，目的是减少测试时找错设备的可能。", 12, false, 0, 8);
         setContentView(scroll);
     }
 
@@ -175,16 +202,22 @@ public class MainActivity extends Activity {
         lastKeyStatus.setText("最近按键：" + LogStore.getLastKey(this));
         if (bleHidServer == null) {
             bleStatus.setText("BLE 键盘状态：尚未启动");
-            if (bleScanInfo != null) bleScanInfo.setText("扫描识别信息：启动后显示。Android 可能不会向普通 APP 暴露 BLE 随机广播地址。");
+            bleScanInfo.setText("扫描识别名称：PageBridge 0.3.9\nHID Service UUID：1812\nBLE 随机广播地址由 Android 管理，普通 APP 无法可靠读取。");
+            forwardingStatus.setText("YYYKQ 自动转发：关闭");
+            forwardingButton.setText("⑤ 开启 YYYKQ → iReader 自动按键转发");
         } else {
-            String state = bleHidServer.connectedCount() > 0 ? "主机已连接（广播暂停）"
-                    : (bleHidServer.isAdvertising() ? "正在广播" : "未广播/启动中");
+            String state = bleHidServer.connectedCount() > 0 ? "iReader/GATT 主机已连接"
+                    : (bleHidServer.isAdvertising() ? "正在广播，等待 iReader" : "未广播/服务启动中");
             bleStatus.setText("BLE 键盘状态：" + state
-                    + "；已连接主机=" + bleHidServer.connectedCount()
-                    + "；已订阅报告=" + bleHidServer.subscriberCount());
-            if (bleScanInfo != null) {
-                bleScanInfo.setText(bleHidServer.getScanIdentityText());
-            }
+                    + "；连接主机=" + bleHidServer.connectedCount()
+                    + "；Report 订阅=" + bleHidServer.reportSubscriberCount()
+                    + "；Boot 订阅=" + bleHidServer.bootSubscriberCount());
+            bleScanInfo.setText(bleHidServer.getScanIdentityText());
+            boolean forwarding = bleHidServer.isForwardingEnabled();
+            forwardingStatus.setText("YYYKQ 自动转发：" + (forwarding ? "已开启" : "关闭")
+                    + "；当前有效（与 Protocol Mode 匹配）订阅设备数=" + bleHidServer.activeSubscriberCount());
+            forwardingButton.setText(forwarding ? "⑤ 关闭 YYYKQ → iReader 自动按键转发"
+                    : "⑤ 开启 YYYKQ → iReader 自动按键转发");
         }
         logView.setText(LogStore.getLog(this));
     }
@@ -218,7 +251,7 @@ public class MainActivity extends Activity {
         return v;
     }
 
-    private void addButton(LinearLayout parent, String label, View.OnClickListener listener) {
+    private Button addButton(LinearLayout parent, String label, View.OnClickListener listener) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
@@ -227,6 +260,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(6);
         parent.addView(b, lp);
+        return b;
     }
 
     private int dp(float value) {
